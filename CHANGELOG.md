@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.4.0 · unreleased
+## [0.4.0](https://github.com/0xkernveil/BloodTriage/releases/tag/v0.4.0) · experimental (2026-12-24)
 
 - Pin Blood 0.0.22 and all five package dependencies. Bound whole-file reads on the checked descriptor.
 - Check split GGUF sequences and reserve Hub selection space for model companions.
