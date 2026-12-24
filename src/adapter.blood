@@ -16,7 +16,8 @@ priv fn adapter_weight(name: str, media: str = "") -> bool {
 }
 
 priv fn config_architectures(mut r: Report, root: std.json.Cursor) fails { std.json.Bad } {
-    if root.get_field("architectures")? is .Some(items) && items.kind()? == .Array {
+    if root.get_field("architectures")? is .Some(array) && array.kind()? == .Array {
+        let items = array
         while items.next_elem()? is .Some(v) {
             if r.architectures.len() >= 16 { break }
             if v.kind()? == .Str {

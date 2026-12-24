@@ -229,7 +229,8 @@ priv fn inspect_json_asset(mut r: Report, raw: [u8], kind: Asset, name: str, fil
     } else {
         inspect_config(mut r, root)?
         config_architectures(mut r, root)?
-        if std.text.ascii_lower_str(std.path.file_name(name) ?? "") == "adapter_config.json" {
+        if std.text.ascii_lower_str(std.path.file_name(name) ?? "") == "adapter_config.json" ||
+            root.get_field("peft_type")?.is_some() {
             inspect_adapter(mut r, root)?
         }
     }

@@ -4,8 +4,8 @@ Lock {
       name: "binfmt"
       url: "https://github.com/anomalyco/blood.git"
       version: "0.1.0"
-      ref: "refs/tags/v0.0.19"
-      commit: "2d107f137191b2c89b36998034017627a48fbf34"
+      ref: "refs/tags/v0.0.22"
+      commit: "0d07ddcf89721ce27cff19f8a346029fc0f28937"
       hash: "blake3:69557fbd3a384aad9e6aa4a89b5d3795be0fe9372703dbe6218eb5dfc8d4797f"
       path: "pkg/binfmt"
     }
@@ -13,17 +13,17 @@ Lock {
       name: "gguf"
       url: "https://github.com/anomalyco/blood.git"
       version: "0.1.0"
-      ref: "refs/tags/v0.0.19"
-      commit: "2d107f137191b2c89b36998034017627a48fbf34"
-      hash: "blake3:ad16a6bc88ca7f396ef993355e8ee8d17a634dfdb8695bc2488ee7b269715192"
+      ref: "refs/tags/v0.0.22"
+      commit: "0d07ddcf89721ce27cff19f8a346029fc0f28937"
+      hash: "blake3:b9df1cfb531a2dc16595e1d11f1aa96418bb0540d71bb24f1c3b9db814d6e78c"
       path: "pkg/gguf"
     }
     LockedDep {
       name: "merkle"
       url: "https://github.com/anomalyco/blood.git"
       version: "0.1.0"
-      ref: "refs/tags/v0.0.19"
-      commit: "2d107f137191b2c89b36998034017627a48fbf34"
+      ref: "refs/tags/v0.0.22"
+      commit: "0d07ddcf89721ce27cff19f8a346029fc0f28937"
       hash: "blake3:700d29755346cf8cadb33fa30a005803a2dc261b446c9c713d9461512e85285e"
       path: "pkg/merkle"
     }
@@ -31,18 +31,18 @@ Lock {
       name: "tar"
       url: "https://github.com/anomalyco/blood.git"
       version: "0.1.0"
-      ref: "refs/tags/v0.0.19"
-      commit: "2d107f137191b2c89b36998034017627a48fbf34"
-      hash: "blake3:71cf726d61e932c745d10f281b604e00bf1620ac51d69a9c9e6908c9218c761c"
+      ref: "refs/tags/v0.0.22"
+      commit: "0d07ddcf89721ce27cff19f8a346029fc0f28937"
+      hash: "blake3:0793dff2a856bc2dfbad3e01cb8819d193375964300d2e648b3b76d31800b588"
       path: "pkg/tar"
     }
     LockedDep {
       name: "zip"
       url: "https://github.com/anomalyco/blood.git"
       version: "0.1.0"
-      ref: "refs/tags/v0.0.19"
-      commit: "2d107f137191b2c89b36998034017627a48fbf34"
-      hash: "blake3:b565a5924f369cc5560af262e6ac2d805f5df79e6418978a1d16fef9f4764e19"
+      ref: "refs/tags/v0.0.22"
+      commit: "0d07ddcf89721ce27cff19f8a346029fc0f28937"
+      hash: "blake3:951c1133ef0bbb5eb0bc53469f510a1b6b005c0ef0e2cbe7f255a96318cc5caa"
       path: "pkg/zip"
     }
   ]

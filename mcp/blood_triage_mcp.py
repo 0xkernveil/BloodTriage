@@ -16,7 +16,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 from targets import input_text, local_path, model_url, scanner_env  # noqa: E402
 
-SERVER = {"name": "blood-triage", "version": "0.3.0"}
+SERVER = {"name": "blood-triage", "version": "0.4.0"}
 MODERN = "2026-07-28"
 LEGACY = ("2025-11-25", "2025-06-18", "2024-11-05")
 META = "io.modelcontextprotocol/"
@@ -36,7 +36,7 @@ OPERAND = {"type": "string", "maxLength": 4096, "description": "Model link, incl
 
 def tool(name, description, required, props):
     return {"name": name, "description": description,
-            "inputSchema": {"type": "object", "required": required, "properties": {**props, **POLICY},
+            "inputSchema": {"type": "object", "required": required, "properties": {**POLICY, **props},
                             "additionalProperties": False},
             "annotations": {"readOnlyHint": True, "destructiveHint": False,
                             "openWorldHint": name != "scan_local_path"}}
@@ -47,6 +47,9 @@ TOOLS = [
          ["url"], {"url": LINK, "max_model_kib": BUDGET}),
     tool("diff_model", "Compare two model packages. Report new and resolved findings and coverage.",
          ["before", "after"], {"before": OPERAND, "after": OPERAND, "max_model_kib": BUDGET}),
+    tool("verify_lock", "Check a model lockfile below --root and enforce its policy, pins and digests.",
+         ["path"], {"path": {"type": "string", "maxLength": 4096}, "max_model_kib": BUDGET,
+                    "fail_on": {"type": "string", "enum": ["warning", "error"], "default": "warning"}}),
     tool("scan_local_path", "Statically scan a model package or release binary below the configured root.",
          ["path"], {"path": {"type": "string", "maxLength": 4096},
                     "kind": {"type": "string", "enum": ["model", "binary"], "default": "model"}}),
@@ -91,6 +94,11 @@ def command(config, name, args):
             return [config.binary, "diff-model", "--json", *flags, *limits,
                     operand(args["before"]), operand(args["after"])]
         path = local(args["path"])
+        if name == "verify_lock":
+            if level == "info" or not Path(path).is_file():
+                raise ToolError("Expected a regular lockfile and fail_on warning or error")
+            offline = ["--offline"] if config.offline else []
+            return [config.binary, "verify-lock", "--json", *offline, *flags, *limits, "--", path]
         if args.get("kind", "model") == "binary":
             if "max_files" in args:
                 raise ToolError("max_files applies only to model packages")
@@ -143,7 +151,7 @@ def run_scanner(cmd, timeout, cancelled):
         raise ToolError("Scanner terminated unexpectedly")
     report = json.loads(data)
     if not isinstance(report, dict) or report.get("schema") not in {
-            "blood-triage/bom/v1", "blood-triage/diff-model/v1", "blood-triage/v1"}:
+            "blood-triage/bom/v1", "blood-triage/diff-model/v1", "blood-triage/verify-lock/v1", "blood-triage/v1"}:
         raise ToolError("Expected a supported Blood Triage JSON report")
     return {"exit_code": status, "report": report}
 

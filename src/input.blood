@@ -170,8 +170,8 @@ priv fn read_local(path: str, opts: Options, mut scratch: std.bytes.Bytes) -> Lo
     } else if st.len > opts.file_limit {
         r.error("limit.file", "File exceeds the ${opts.file_limit}-byte input limit")
     } else {
-        scratch.reserve(st.len - scratch.len())
-        read_into(fd, scratch.len(), st.len - scratch.len(), mut scratch)?
+        // Preserve the inspected descriptor across the prefix and bounded read.
+        scratch = bounded_contents(fd, st.len)?
         analyze_bytes(mut r, kind, scratch.view_of(), opts)
         if opts.codesign && (kind == .Mach || kind == .Universal) && (r.status == "ok" || r.status == "review") {
             system_codesign(mut r)
@@ -208,4 +208,11 @@ priv fn load_into(path: str, opts: Options, mut scratch: std.bytes.Bytes) -> Loa
     }
     if scratch.cap() > 16 * MIB { scratch = std.bytes.Bytes.new() }
     item
+}
+
+priv fn bounded_contents(fd: std.os.Fd, expected: u64) -> std.bytes.Bytes
+    needs { std.sys.Fs } fails { std.sys.IoError } {
+    let buf = std.sys.Fs.read_regular_bounded_fd(fd, expected)?
+    if buf.len() != expected { fail std.sys.io(.UnexpectedEof, "") }
+    move buf
 }

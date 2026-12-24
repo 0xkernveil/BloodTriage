@@ -22,6 +22,7 @@ priv struct Candidate {
     priv media: str = ""
     priv hash: str = ""
     priv size: u64 = 0
+    priv rank: u64 = 0
 }
 
 priv struct ListingEntry {
@@ -143,10 +144,10 @@ priv fn repository(path: str) -> Repository fails { RemoteError } {
     }
 }
 
-priv fn hub_inventory(repo: Repository, root: std.json.Cursor) -> Inventory fails { std.json.Bad, ModelDataError } {
+priv fn hub_inventory(repo: Repository, root: std.json.Cursor, compare_lock: bool) -> Inventory fails { std.json.Bad, ModelDataError } {
     let sha = root.field("sha")?.as_str()?
     if (!hex_string(sha, 40) && !hex_string(sha, 64)) ||
-        ((hex_string(repo.revision, 40) || hex_string(repo.revision, 64)) &&
+        (!compare_lock && (hex_string(repo.revision, 40) || hex_string(repo.revision, 64)) &&
          std.text.ascii_lower_str(repo.revision) != std.text.ascii_lower_str(sha)) {
         fail ModelDataError { message: "Missing, invalid or unexpected Hub commit ID" }
     }
@@ -276,9 +277,95 @@ priv fn ollama_inventory(repo: Repository, root: std.json.Cursor, raw: [u8]) -> 
     inv
 }
 
-priv fn inventory(repo: Repository, raw: [u8]) -> Inventory fails { std.json.Bad, ModelDataError } {
+priv fn inventory(repo: Repository, raw: [u8], compare_lock: bool = false) -> Inventory fails { std.json.Bad, ModelDataError } {
     validate_document(raw)?
     let root = std.json.Cursor.new(raw)
     if repo.ollama { return ollama_inventory(repo, root, raw)? }
-    hub_inventory(repo, root)?
+    hub_inventory(repo, root, compare_lock)?
+}
+
+// Inspect the complete listing, even when only one member will be opened.
+// Sort actual members instead of iterating up to each untrusted total.
+priv fn check_shards(mut r: Report, listing: Vec<ListingEntry>) {
+    let groups: std.Set<str> = std.Set.new()
+    let parts: Vec<GgufShard> = []
+    for entry in listing {
+        if gguf_shard(entry.name) is .Some(part) {
+            if entry.in_scope { let _ = groups.insert(part.stem.clone()) }
+            parts.push(part.clone())
+        }
+    }
+    parts.sort_by { a, b =>
+        if a.stem != b.stem { std.text.cmp(a.stem, b.stem) }
+        else if a.index < b.index { Ordering.Less }
+        else if a.index > b.index { Ordering.Greater }
+        else if a.total < b.total { Ordering.Less }
+        else if a.total > b.total { Ordering.Greater }
+        else { Ordering.Equal }
+    }
+    let i: u64 = 0
+    while i < parts.len() {
+        let stem = parts[i].stem
+        let total = parts[i].total
+        let next: u64 = 1
+        let missing: u64 = 0
+        let invalid = false
+        while i < parts.len() && parts[i].stem == stem {
+            let part = parts[i]
+            if part.total != total || part.index < next || part.index > total { invalid = true }
+            if part.index > next && missing == 0 { missing = next }
+            next = part.index + 1
+            i += 1
+        }
+        if !groups.contains_str(stem) { continue }
+        if invalid {
+            r.note("gguf.shard_sequence", "warning", "Invalid index, duplicate or conflicting shard total for ${quoted(stem)}")
+        } else if missing != 0 || next <= total {
+            if missing == 0 { missing = next }
+            r.note("gguf.missing_shard", "warning", "First missing shard for ${quoted(stem)}: ${five_digits(missing)}-of-${five_digits(total)}.gguf")
+        }
+    }
+}
+
+// Only recognized quantization names and later split members can yield
+// their slots. Unrelated GGUF files still count against the scan budget.
+priv fn gguf_variant(name: str) -> bool {
+    let lower = std.text.ascii_lower_str(name)
+    if !lower.ends_with(".gguf") { return false }
+    if gguf_shard(name) is .Some(part) && part.index > 1 { return true }
+    let leaf = std.path.file_name(lower) ?? ""
+    for i in 0..leaf.len() - 1 {
+        if i > 0 && identifier_byte(leaf.byte(i - 1)) && leaf.byte(i - 1) != '_' { continue }
+        let at = if leaf.byte(i) == 'i' || leaf.byte(i) == 't' { i + 1 } else { i }
+        if at + 1 < leaf.len() && leaf.byte(at) == 'q' && leaf.byte(at + 1) >= '0' && leaf.byte(at + 1) <= '9' {
+            return true
+        }
+    }
+    false
+}
+
+priv fn select_gguf(mut inv: Inventory, cap: u64) {
+    if inv.items.len() <= cap { return }
+    let variants: u64 = 0
+    let ggufs: u64 = 0
+    for item in inv.items {
+        if std.text.ascii_lower_str(item.name).ends_with(".gguf") { ggufs += 1 }
+        if gguf_variant(item.name) { variants += 1 }
+    }
+    if ggufs < 2 || variants == 0 { return }
+    let others = inv.items.len() - variants
+    let slots = if others < cap { cap - others } else if variants == ggufs { 1u64 } else { 0u64 }
+    let selected: Vec<Candidate> = []
+    for item in inv.items {
+        if gguf_variant(item.name) {
+            if slots == 0 {
+                let reason = if gguf_shard(item.name).is_some() { "shard" } else { "variant" }
+                remember_file(mut inv.outside, item.name, reason, item.url)
+                continue
+            }
+            slots -= 1
+        }
+        selected.push(item.clone())
+    }
+    inv.items = move selected
 }

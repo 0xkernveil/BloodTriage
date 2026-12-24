@@ -305,3 +305,32 @@ priv fn embedded_model(mut r: Report, b: [u8], opts: Options) {
     let (at, n) = trailer_range(r)
     if n > 0 { sample_trailer(mut r, b[at..at + n]) }
 }
+
+priv struct GgufShard {
+    priv stem: str
+    priv index: u64
+    priv total: u64
+}
+
+// Match the fixed ASCII suffix before slicing a potentially non-ASCII path.
+priv fn gguf_shard(name: str) -> Option<GgufShard> {
+    if name.len() <= 20 { return .None }
+    let at = name.len() - 20
+    if name.byte(at) != '-' || name.byte(at - 1) == '/' ||
+        name.byte(at + 6) != '-' || name.byte(at + 7) != 'o' || name.byte(at + 8) != 'f' ||
+        name.byte(at + 9) != '-' || !std.text.ascii_lower_str(name).ends_with(".gguf") { return .None }
+    for i in 0..5 {
+        for c in [name.byte(at + 1 + i), name.byte(at + 10 + i)] {
+            if c < '0' || c > '9' { return .None }
+        }
+    }
+    .Some(GgufShard {
+        stem: name[0..at].clone(), index: std.num.parse_u64(name[at + 1..at + 6]) ?? 0,
+        total: std.num.parse_u64(name[at + 10..at + 15]) ?? 0
+    })
+}
+
+priv fn five_digits(n: u64) -> str {
+    let digits = "00000$n"
+    digits[digits.len() - 5..digits.len()].clone()
+}

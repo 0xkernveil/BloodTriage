@@ -17,3 +17,15 @@ test "text mode escapes control sequences from untrusted names" {
     assert !text.contains("\x1b")
     assert !text.contains("bad\n")
 }
+
+test "lock parser rejects unknown and duplicate decoded fields and limits network access" {
+    let raw = r#"{"schema":"blood-triage/lock/v1","policy":{"allow_custom_code":false,"allow_pickle":false,"require_pinned_revision":true},"models":[{"source":"https://hf.co/o/r","revision":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}]}"#
+    let parsed = parse_lock(raw, false)?
+    assert parsed.entries[0].target == "https://huggingface.co/o/r/tree/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    let offline: Option<ModelLock> = try parse_lock(raw, true)
+    assert offline.is_none()
+    for key in ["typo", "allow_custom_code"] {
+        let bad: Option<ModelLock> = try parse_lock(raw.replace("allow_pickle", key), false)
+        assert bad.is_none()
+    }
+}

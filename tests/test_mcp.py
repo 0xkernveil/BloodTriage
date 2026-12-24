@@ -92,7 +92,7 @@ class McpTests(unittest.TestCase):
             self.assertEqual(modern["resultType"], "complete")
             self.assertIn("io.modelcontextprotocol/serverInfo", modern["_meta"])
             tools = c.request("tools/list", _meta=META)["result"]["tools"]
-            self.assertEqual({t["name"] for t in tools}, {"scan_model", "diff_model", "scan_local_path"})
+            self.assertEqual({t["name"] for t in tools}, {"scan_model", "diff_model", "scan_local_path", "verify_lock"})
             self.assertTrue(all(t["annotations"]["readOnlyHint"] for t in tools))
             self.assertTrue(all(not t["inputSchema"]["additionalProperties"] for t in tools))
             for version in ("2024-11-05", "2025-06-18", "2025-11-25"):

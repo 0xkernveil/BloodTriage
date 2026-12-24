@@ -28,6 +28,10 @@ priv fn walk(mut out: Output, mut scratch: std.bytes.Bytes, path: str, depth: u6
         let listing = std.sys.Fs.list_lossless(path) catch {
             std.sys.IoError { kind, .. } => return scan_error(mut out, path, "input.directory", "Cannot read directory ($kind)", opts)?
         }
+        let after: Option<std.sys.Stat> = try std.sys.Fs.lstat(path)
+        if after != .Some(st) {
+            return scan_error(mut out, path, "input.changed", "Directory changed during listing", opts)?
+        }
         if !listing.invalid.is_empty() {
             scan_error(mut out, path, "input.encoding", "${listing.invalid.len()} non-UTF-8 paths skipped", opts)?
             out.summary.skipped += listing.invalid.len()

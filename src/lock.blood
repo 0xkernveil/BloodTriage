@@ -1,0 +1,277 @@
+namespace triage
+
+priv struct LockEntry {
+    priv name: str
+    priv target: str
+    priv expected: str
+    priv remote: bool
+}
+
+priv struct ModelLock {
+    priv custom: bool = false
+    priv pickle: bool = false
+    priv pinned: bool = true
+    priv entries: Vec<LockEntry> = []
+}
+
+priv fn lock_fields(obj: std.json.Cursor, allowed: Vec<str>) fails { std.json.Bad, ModelDataError } {
+    let it = obj
+    while it.next_field()? is .Some(field) {
+        if !allowed.contains(field.key_str()?) { fail ModelDataError { message: "Unknown lockfile field" } }
+    }
+}
+
+priv fn lock_string(obj: std.json.Cursor, key: str) -> str fails { std.json.Bad, ModelDataError } {
+    if obj.get_field(key)? is .Some(v) {
+        let s = v.as_str()?
+        if s.is_empty() || s.len() > 4096 { fail ModelDataError { message: "Invalid lockfile string length" } }
+        return move s
+    }
+    ""
+}
+
+priv fn parse_lock(raw: [u8], offline: bool) -> ModelLock fails { std.json.Bad, ModelDataError } {
+    validate_document(raw)?
+    let root = std.json.Cursor.new(raw)
+    lock_fields(root, ["schema", "policy", "models"])?
+    if root.field("schema")?.as_str()? != "blood-triage/lock/v1" {
+        fail ModelDataError { message: "Expected blood-triage/lock/v1" }
+    }
+    let p = root.field("policy")?
+    lock_fields(p, ["allow_custom_code", "allow_pickle", "require_pinned_revision"])?
+    let lock = ModelLock {
+        custom: p.field("allow_custom_code")?.as_bool()?, pickle: p.field("allow_pickle")?.as_bool()?,
+        pinned: p.field("require_pinned_revision")?.as_bool()?
+    }
+    let entries = root.field("models")?
+    while entries.next_elem()? is .Some(e) {
+        if lock.entries.len() >= 64 { fail ModelDataError { message: "Maximum 64 models per lockfile" } }
+        let remote = e.get_field("source")?.is_some()
+        let name = lock_string(e, "name")?
+        if !name.is_empty() && !safe_component(name) { fail ModelDataError { message: "Invalid model name" } }
+        let target = ""
+        let pin = ""
+        if remote {
+            if offline { fail ModelDataError { message: "Remote entries disabled in offline mode" } }
+            lock_fields(e, ["name", "source", "revision"])?
+            target = model_link(lock_string(e, "source")?)
+            let bad = ModelDataError { message: "Expected an unversioned Hub repository or Ollama model page" }
+            let repo = repository(target) catch { RemoteError { .. } => fail bad }
+            if target.contains("@") || target.contains("/tree/") || !repo.selected.is_empty() { fail bad }
+            pin = std.text.ascii_lower_str(lock_string(e, "revision")?)
+            if repo.ollama {
+                if !pin.is_empty() && (!pin.starts_with("sha256:") || !hex_string(pin[7..pin.len()], 64)) {
+                    fail ModelDataError { message: "Expected sha256: followed by the Ollama manifest digest" }
+                }
+            } else if !pin.is_empty() {
+                if !safe_component(pin) { fail ModelDataError { message: "Invalid Hub revision" } }
+                if hex_string(pin, 40) {
+                    if target.ends_with("/") { target = target[0..target.len() - 1].clone() }
+                    target.push("/tree/$pin")
+                } else {
+                    if !lock.pinned { fail ModelDataError { message: "Omit revision or supply a full Hub commit" } }
+                    pin = ""
+                }
+            }
+        } else {
+            lock_fields(e, ["name", "path", "sha256"])?
+            target = lock_string(e, "path")?
+            if target.starts_with("./") { target = target[2..target.len()].clone() }
+            if !safe_relative(target) { fail ModelDataError { message: "Expected a path below the lockfile directory" } }
+            pin = std.text.ascii_lower_str(lock_string(e, "sha256")?)
+            if !pin.is_empty() && !hex_string(pin, 64) { fail ModelDataError { message: "Invalid local SHA-256" } }
+        }
+        if name.is_empty() { name = "model-${lock.entries.len() + 1}" }
+        lock.entries.push(LockEntry { name: move name, target: move target, expected: move pin, remote: remote })
+    }
+    if lock.entries.is_empty() { fail ModelDataError { message: "Expected at least one model" } }
+    move lock
+}
+
+priv fn read_lock(path: str, offline: bool) -> ModelLock needs { std.sys.Fs }
+    fails { std.sys.IoError, std.json.Bad, ModelDataError } {
+    let before = std.sys.Fs.lstat(path)?
+    if before.kind != .File || before.len > MIB { fail ModelDataError { message: "Expected a regular lockfile up to 1 MiB" } }
+    let fd = std.sys.Fs.open(path, .ReadNonBlockNoFollow)?
+    defer std.sys.Fs.close_quiet(move fd)
+    let changed = ModelDataError { message: "Lockfile changed during inspection" }
+    if std.sys.Fs.stat_fd(fd)? != before { fail changed }
+    let buf = bounded_contents(fd, before.len)?
+    if std.sys.Fs.stat_fd(fd)? != before || std.sys.Fs.lstat(path)? != before { fail changed }
+    parse_lock(buf.view_of(), offline)?
+}
+
+priv fn lock_path(base: str, relative: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let path = base.clone()
+    for part in relative.split("/") {
+        path = std.path.join(path, part)
+        let st = std.sys.Fs.lstat(path)?
+        if st.kind != .Dir && st.kind != .File { fail std.sys.io(.Invalid, "") }
+    }
+    move path
+}
+
+priv fn local_identity(snap: Snapshot) -> Option<str> {
+    if snap.bundle is .Some(b) {
+        if b.listed != snap.files.len() || b.failed != 0 || b.skipped != 0 { return .None }
+        let manifest = ""
+        for file in snap.files {
+            if !safe_relative(file.name) { return .None }
+            let hash = file.sha256 ?? (return .None)
+            manifest.push("$hash  ${file.name}\n")
+        }
+        return .Some(digest(manifest))
+    }
+    if snap.files.len() == 1 { return snap.files[0].sha256.clone() }
+    .None
+}
+
+priv fn lock_remote(mut out: Output, e: LockEntry, cfg: Options, mut gate: Report) -> str
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    let repo = repository(e.target) catch { RemoteError { id, message } => { gate.error(id, message); return "" } }
+    let r = Report { path: e.target.clone(), format: if repo.ollama { "Ollama" } else { "Hugging Face" } }
+    // The request URL already pins the commit. Compare the returned identity
+    // here before any asset requests, distinguishing drift from malformed data.
+    let inv = read_catalog(mut r, repo, cfg, true) catch {
+        RemoteError { id, message } => { r.error(id, message); emit(mut out, r, cfg)?; return "" }
+    }
+    let observed = std.text.ascii_lower_str(inv.revision)
+    if !e.expected.is_empty() && observed != e.expected {
+        r.invalid("lock.drift", "Locked revision ${e.expected} differs from $observed")
+        emit(mut out, r, cfg)?
+        out.snapshot.revision = .Some(observed.clone())
+    } else {
+        inspect_bundle(mut out, mut r, mut inv, cfg, true)?
+    }
+    move observed
+}
+
+priv fn lock_policy(mut gate: Report, lock: ModelLock, file: ModelFile) {
+    let custom = file.adapter.is_some() || file.adapter_weight
+    let pickle = file.format == "Keras" || file.format == "TorchScript" || file.format.starts_with("PyTorch") ||
+        file.format == "Pickle candidate"
+    for f in file.findings {
+        if code_signal(f.id) || f.id.starts_with("peft.") || f.id == "model.script" || f.id == "model.python_exec" { custom = true }
+        if f.id == "numpy.object_dtype" || f.id.starts_with("pickle.") ||
+            f.id == "model.python_weights" || f.id == "model.python_load" { pickle = true }
+    }
+    if !lock.custom && custom { gate.invalid("policy.custom_code", "Custom code or adapter in ${quoted(file.name)}") }
+    if !lock.pickle && pickle { gate.invalid("policy.pickle", "Disallowed serialization in ${quoted(file.name)}") }
+}
+
+@derive(std.Json)
+priv struct LockResult {
+    priv name: str
+    priv expected: str
+    priv observed: str = ""
+    priv coverage: Coverage = Coverage {}
+    priv exit_code: u8
+    priv findings: Vec<Finding>
+    priv bom: Option<SecurityBom> = .None
+}
+
+priv fn verify_entry(e: LockEntry, lock: ModelLock, opts: Options) -> LockResult
+    needs { std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Env } fails { std.sys.IoError } {
+    let gate = Report { path: e.name.clone() }
+    let cfg = opts.clone()
+    cfg.action = "model"
+    cfg.output = "snapshot"
+    let out = Output {}
+    let observed = ""
+    if lock.pinned && e.expected.is_empty() {
+        gate.invalid("lock.unpinned", "Policy requires an immutable revision or SHA-256")
+    } else if e.remote {
+        observed = lock_remote(mut out, e, cfg, mut gate)?
+    } else {
+        let path: Option<str> = try lock_path(std.path.parent(opts.paths[0]) ?? "", e.target)
+        if path is .Some(local) {
+            cfg.paths = [local.clone()]
+            cfg.literal_from = 0
+            cfg.full = true
+            out = collect_model(cfg, 0)?
+            observed = local_identity(out.snapshot) ?? ""
+            if observed.is_empty() {
+                gate.error("lock.incomplete", "Local identity requires full digests for every inventory file")
+            } else if !e.expected.is_empty() && observed != e.expected {
+                gate.invalid("lock.drift", "Locked SHA-256 ${e.expected} differs from $observed")
+            }
+        } else { gate.error("lock.path", "Missing or unsafe local model path") }
+    }
+    let snap = std.mem.replace(mut out.snapshot, Snapshot {})
+    for file in snap.files { lock_policy(mut gate, lock, file) }
+    for f in snap.findings { gate.note(f.id, f.level, f.message) }
+    for file in snap.files {
+        for f in file.findings {
+            if f.level != "info" { gate.note(f.id, f.level, "${quoted(file.name)}: ${f.message}") }
+        }
+    }
+    if gate.omitted_findings > 0 || snap.omitted_findings > 0 { gate.error("limit.findings", "Some findings were omitted") }
+    let result = LockResult {
+        name: e.name.clone(), expected: e.expected.clone(), observed: move observed,
+        exit_code: std.num.max(out.code, gate.exit_code(opts.fail_level)),
+        findings: std.mem.replace(mut gate.findings, [])
+    }
+    if out.summary.reports > 0 {
+        let bom = build_bom(move snap, cfg, e.remote)
+        if e.remote && bom.files.is_empty() { bom.coverage.complete_for_selection = false }
+        result.coverage = bom.coverage.clone()
+        if opts.bom { result.bom = .Some(move bom) }
+    }
+    if result.exit_code == 2 { result.coverage.complete_for_selection = false }
+    move result
+}
+
+priv fn write_lock_result(mut out: Output, result: LockResult, opts: Options)
+    needs { std.sys.Stdio } fails { std.sys.IoError } {
+    if opts.output == "sarif" {
+        for f in result.findings {
+            sarif_result(mut out, opts.paths[0], Finding {
+                id: f.id.clone(), level: f.level.clone(), message: "${result.name}: ${f.message}"
+            })?
+        }
+    } else if opts.output == "json" || opts.bom {
+        if out.summary.reports != 0 { std.sys.Stdio.write_out(",")? }
+        std.sys.Stdio.write_out(std.json.encode(result))?
+    } else {
+        let label = if result.exit_code == 2 { "incomplete" } else if result.exit_code == 1 { "fail" } else { "pass" }
+        let c = result.coverage
+        std.sys.Stdio.write_out("[$label] ${result.name}  ${result.observed}  ${c.checked}/${c.selected} checked  ${c.outside_selection} outside selection\n")?
+        for f in result.findings { std.sys.Stdio.write_out("  ${f.id}  ${quoted(f.message)}\n")? }
+    }
+    out.summary.reports += 1
+    if result.exit_code == 2 { out.summary.errors += 1 }
+    if result.exit_code == 1 { out.summary.invalid += 1 }
+    out.code = std.num.max(out.code, result.exit_code)
+}
+
+priv fn run_lock(opts: Options) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Env }
+    fails { std.sys.IoError } {
+    let out = Output {}
+    if opts.output == "sarif" { out = begin_output(opts)? }
+    else if opts.output == "json" || opts.bom {
+        std.sys.Stdio.write_out(r#"{"schema":"blood-triage/verify-lock/v1","models":["#)?
+    }
+    let issue = ""
+    let lock = read_lock(opts.paths[0], opts.offline) catch {
+        std.sys.IoError { .. } => { issue = "Cannot read lockfile"; ModelLock {} },
+        std.json.Bad { .. } => { issue = "Malformed lockfile or invalid field type"; ModelLock {} },
+        ModelDataError { message } => { issue = message.clone(); ModelLock {} },
+    }
+    if !issue.is_empty() {
+        write_lock_result(mut out, LockResult {
+            name: "lockfile", expected: "", exit_code: 2,
+            findings: [Finding { id: "lock.invalid", level: "error", message: move issue }]
+        }, opts)?
+    }
+    for entry in lock.entries { write_lock_result(mut out, verify_entry(entry, lock, opts)?, opts)? }
+    if opts.output == "sarif" { return end_output(out, opts)? }
+    let failed = out.summary.invalid
+    let errors = out.summary.errors
+    let passed = out.summary.reports - failed - errors
+    if opts.output == "json" || opts.bom {
+        std.sys.Stdio.write_out("],\"summary\":{\"passed\":$passed,\"failed\":$failed,\"incomplete\":$errors},\"exit_code\":${out.code}}\n")?
+    } else {
+        std.sys.Stdio.write_out("$passed passed  $failed failed  $errors incomplete\n")?
+    }
+    out.code
+}

@@ -35,13 +35,14 @@ Use `blood-triage model URL_OR_PATH` to inspect a package. A directory is invent
 ### File selection
 
 * **Hugging Face**. The HTTPS hosts `hf.co` and `www.huggingface.co` are normalized to `huggingface.co`. A model ID, including a short ID such as `gpt2`, defaults to `main`. `URL@REV` or `/tree/REV` selects a revision and `/tree/REV/subdir` selects a subtree. Revisions must be single safe path segments. The [Hub model information API](https://huggingface.co/docs/huggingface_hub/en/package_reference/hf_api) supplies a commit and file list. All selected files are requested by that commit. An explicitly supplied full commit must match. A `/blob/REV/FILE` or `/resolve/REV/FILE` weight URL selects just that weight and accompanying files under its directory, root-level companions and named chat templates. Other weight variants and shards are excluded. The shard index still uses the entire listing to check names. A direct companion link checks just that file.
+* **GGUF groups**. The complete listing is checked for `-NNNNN-of-MMMMM.gguf` sequences by directory and stem, including siblings of a directly selected shard. The first missing index per group yields `gguf.missing_shard`. Zero, duplicate, out-of-range or conflicting indices and totals yield `gguf.shard_sequence`. This checks filenames only. It cannot establish that the contents belong together. When a Hub selection exceeds the file cap, later shards and quantization names with Q, IQ or TQ followed by a digit can fall outside selection. First shards precede later members. Ties use lexical path order. Use the pinned URLs in the preview to inspect additional members or increase the file cap. Local inventories retain all candidates.
 * **ONNX alternatives**. In a Hub root scan, `model.onnx` takes precedence over sibling `model_*.onnx` variants. Select an alternative with its direct file URL or select its subdirectory. A local directory has no such filter. A paired `openvino_model*.bin` and `.xml` is outside the Pickle selection.
 * **Ollama**. `https://ollama.com/NAMESPACE/NAME[:TAG]` selects the manifest from the fixed `registry.ollama.ai` origin. The default tag is `latest`. Model, adapter and projector layers use the weight reader. Template, prompt, messages, system and parameter layers use text or JSON checks. License layers are outside scope. An unknown layer is reported as unsupported. Only content-addressed paths are constructed. URLs carried in the manifest are ignored. The manifest digest identifies the received bytes. Declared sizes are checked, and a digest is compared only for a complete layer. `model.layer_partial` explicitly marks an unverified digest. No Ollama daemon is needed. See [Ollama model fields](https://docs.ollama.com/modelfile).
 * **Local paths**. A directory walk skips `.git`, inventories regular files and does not follow final symlinks. A selected link or special file fails inspection. The local set has no atomic snapshot ID. Use a fixed read-only copy if consistency matters. Native files inside a package are flagged by name or signature. For image analysis use `scan` on the binary.
 
 Each package produces file reports followed by a parent. `listed` counts inventory entries, `candidates` counts the selected files before budgets, and `checked + failed + skipped = candidates`. `checked` includes malformed files as well as clean or warning-bearing ones. `failed` covers errors and unsupported inputs. `skipped` counts selected files excluded by budgets. `listed - candidates` counts the rest of the inventory. `unchecked` lists up to 16 examples, prioritizing budget skips and alternative weights. It may omit long or ambiguous names. Only links reconstructed from the pinned Hub revision can appear there. Failed files already have their own reports.
 
-Configuration, indexes and prompts are prioritized, followed by code, checkpoint and array candidates, parameters, weights, ONNX graphs and model cards. One slot is reserved for a weight when possible. A package without supported weights or a budget skip yields exit 2 for `model`. For `diff-model`, a selection of checked companions alone can be compared and carries `model.no_weights`. A review or invalid status propagates to the parent unless an error takes precedence. Inspect individual findings even on an incomplete scan.
+Configuration, indexes and prompts are prioritized, followed by code, checkpoint and array candidates, parameters and model cards, weights, ONNX graphs and later GGUF shards. One slot is reserved for a weight when possible. A package without supported weights or a budget skip yields exit 2 for `model`. For `diff-model`, a selection of checked companions alone can be compared and carries `model.no_weights`. A review or invalid status propagates to the parent unless an error takes precedence. Inspect individual findings even on an incomplete scan.
 
 ### What a finding establishes
 
@@ -55,6 +56,42 @@ Configuration, indexes and prompts are prioritized, followed by code, checkpoint
 * **LoRA and PEFT**. The [adapter configuration](https://huggingface.co/docs/peft/developer_guides/checkpoint) check records compact base IDs, revision, pin status and PEFT type. The scanner fingerprints the JSON representation of `auto_mapping` as `peft.auto_mapping`. Missing or mutable bases are informational. Nonstandard paths, URLs, suspicious revision fields and external parent libraries prompt review. The scanner never fetches a base from a config. Recognized adapter weight names are marked and passed through their respective format readers. Presence does not prove that the weights are compatible with the declared base.
 * **ONNX**. The scanner walks selected length-delimited fields of the [ONNX schema](https://github.com/onnx/onnx/blob/main/onnx/onnx.proto) including tensor attributes, sparse initializers, subgraphs, local functions and training graphs. Large embedded payloads can be skipped by offset. [External data](https://onnx.ai/onnx/repo-docs/ExternalData.html) is checked for inconsistent declarations, ambiguous locations, missing filenames in the inventory and invalid numeric ranges. The referenced bytes are never followed, so their contents and sizes remain unverified. Additional operator domains prompt review, including legitimate model-local implementations. Common Microsoft extensions are informational. This walk does not type-check the graph, validate full Protobuf semantics or run ONNX.
 
+## Lockfile verification
+
+Run `blood-triage verify-lock [--offline] [--json | --sarif | --bom] [--fail-on warning|error] models.lock.json`. Protect the lockfile and the workflow that invokes it with code review. A change to either can weaken the policy. Start from independently trusted pins. The example uses an illustrative local digest.
+
+```json
+{
+  "schema": "blood-triage/lock/v1",
+  "policy": {
+    "allow_custom_code": false,
+    "allow_pickle": false,
+    "require_pinned_revision": true
+  },
+  "models": [
+    {
+      "name": "phi",
+      "source": "https://huggingface.co/microsoft/Phi-3-mini-4k-instruct",
+      "revision": "f39ac1d28e925b323eae81227eaba4464caced4e"
+    },
+    {
+      "path": "./local-model",
+      "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    }
+  ]
+}
+```
+
+The scanner reads one regular UTF-8 JSON file up to 1 MiB. It validates the entire document before inspecting any model. The schema string, all three policy booleans and 1–64 entries are required. Unknown keys, duplicate decoded keys, nulls and mixed local and remote fields are rejected. Optional names use a single safe identifier of up to 128 ASCII letters, digits, underscores, dots or hyphens, beginning with a letter, digit or underscore and excluding `..`. Entries without names use their one-based position.
+
+- **Hub** entries use `source` with an unversioned HTTPS repository page and `revision` with a 40-hex commit. The scanner requests that commit and checks the returned SHA before requesting assets. Short IDs and the Hub aliases above are supported.
+- **Ollama** entries use a model page with optional tag and `revision` equal to `sha256:` plus the 64-hex digest of the manifest response body. A changed manifest stops that entry before layer downloads. Remote identities cover the declared revision or manifest. Inspect the file scopes for partial weight reads.
+- **Local** entries use `path` and a 64-hex `sha256`. Paths are relative to the lockfile directory. A leading `./` is allowed. Absolute paths, empty components, traversal, backslashes, colons, percent escapes, controls and symlink components are rejected. The scanner hashes complete local files, including large payloads. A directory digest is SHA-256 over UTF-8 lines sorted by bytewise relative path, each containing the lowercase whole-file SHA-256, two ASCII spaces, the relative path with forward slashes and LF. There is no leading `./` in the digest input. Store the lockfile outside the model directory. The inventory excludes `.git` directories. Unknown files, skipped files and missing full digests prevent verification. Use a fixed read-only snapshot.
+- **Pins** may be omitted with `require_pinned_revision: false`. Supplied pins are always checked. Required missing pins and mutable Hub revisions fail policy without a fetch. `--offline` rejects documents with any remote entry. File and remote body limits apply independently per entry through `--max-model-files` and `--max-model-kib`.
+- **Code policy** rejects detected custom loader mappings, explicit trust requests, PEFT configuration or weights, scripts, native code and custom code signals from the BOM. **Serialization policy** rejects Pickle, PyTorch, TorchScript, Keras, object-dtype NPY/NPZ and detected pickle-compatible Python loading operations. Numeric arrays alone remain eligible. Allowing a category leaves ordinary scanner warnings and errors intact.
+
+The default threshold is `error`. Explicit policy violations, drift, invalid content and findings at the threshold return 1. Incomplete checks, omissions, malformed locks and I/O errors return 2 and take precedence. A completed pass returns 0. Entries run in document order, including after a failure. JSON uses `blood-triage/verify-lock/v1` with ordered `models`, expected and observed identities, coverage, findings, per-entry exit codes, totals and the aggregate exit code. `--bom` adds a Model Security BOM for each scanned entry. SARIF 2.1.0 anchors results to the lockfile with the model name in each message. Check `outside_selection` and `partial_files` even after a pass.
+
 ## Model revisions and BOMs
 
 `diff-model OLD NEW` accepts two directories, two model URLs or one of each. `diff-model --base REV --head REV HUB_URL` resolves two commits in one repository. A Hub comparison requests file metadata including object IDs and pins all selected downloads to the reported commit for each side. Input limits apply separately. For local inputs, matching names outside the inspected selection have no content digest. Use consistent subtrees and weight variants. Comparing a whole directory with a single selected weight can produce selection differences.
@@ -67,7 +104,7 @@ Findings are compared by relative path, ID, level, message and multiplicity. Exi
 
 ## Models and HTTP
 
-The [GGUF reader](https://github.com/anomalyco/blood/tree/v0.0.19/pkg/gguf) handles little-endian v2 and v3. Its strict profile checks counts and lengths, duplicate keys and names, known tensor layouts, extents, order, alignment and gaps. It expects packed tensors in descriptor order with the final alignment padding. Other producers can have different compatibility rules. See the [GGUF format](https://github.com/ggml-org/ggml/blob/master/docs/gguf.md).
+The [GGUF reader](https://github.com/anomalyco/blood/tree/v0.0.22/pkg/gguf) handles little-endian v2 and v3. Its strict profile checks counts and lengths, duplicate keys and names, known tensor layouts, extents, order, alignment and gaps. It expects packed tensors in descriptor order with the final alignment padding. Other producers can have different compatibility rules. See the [GGUF format](https://github.com/ggml-org/ggml/blob/master/docs/gguf.md).
 
 The histogram uses descriptor types and unpadded encoded lengths. `general.file_type` is separate. Header, raw metadata and tensor table digests cover their original serialized bytes, excluding alignment padding. A reordering can change a digest. `expected_size` includes the final padding. A trailer digest covers only the first 4 KiB of extra bytes. A magic match identifies a prefix only.
 
@@ -109,6 +146,6 @@ Directory walks skip symlinks, special files and unknown magic. An explicitly su
 
 ZIP stored and deflated entries and plain TAR files with a ustar marker are inspected in memory. Links are skipped. Nested archives are flagged and skipped. A nested archive named `.gguf` gets its own invalid report with `gguf.magic`. No disk extraction, gzip decompression of TAR files, disk mounting or container layer reconstruction is performed. Member paths have the form `archive!/name`. Parent status concerns the archive itself. Always inspect the child reports and overall exit status.
 
-These limits bound selected inputs and work. Actual memory use and elapsed time vary with the input. The scanner checks regular-file metadata around reading and opens the final path component without following a symlink. This does not isolate a mutable directory tree or make path-based system verification atomic. Use read-only snapshots and a sandbox for unknown samples. Treat exported paths and names as untrusted text.
+These limits bound selected inputs and work. Actual memory use and elapsed time vary with the input. The scanner bounds whole-file reads of lockfiles, text companions, binaries and archives on the opened descriptor. Range reads and streamed hashes reuse the inspected descriptor. It checks regular-file metadata around reading and opens the final path component without following a symlink. This does not isolate a mutable directory tree or make path-based system verification atomic. Use read-only snapshots and a sandbox for unknown samples. Treat exported paths and names as untrusted text.
 
 See [SARIF 2.1.0](https://docs.oasis-open.org/sarif/sarif/v2.1.0/os/sarif-v2.1.0-os.html) for the findings format. SARIF contains findings and changes. Use JSON or NDJSON for per-file reports. Model revision comparisons support text and JSON. BOM output is JSON only.

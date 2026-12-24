@@ -9,9 +9,15 @@ make demo
 python3 scripts/scan_public_pack.py --check
 ```
 
+Bootstrap pins [Blood 0.0.22](https://github.com/anomalyco/blood/releases/tag/v0.0.22). Compare the archive SHA-256 values in `scripts/bootstrap.sh` with the [release checksums](https://github.com/anomalyco/blood/releases/download/v0.0.22/SHA256SUMS.txt). The checksum file itself has SHA-256 `2f390491c65fba7e82cec9e2d680a1e6ef62ddf54d19ce5fdf1f4ad56272b083`. All five package sources are pinned to commit `0d07ddcf89721ce27cff19f8a346029fc0f28937`. When upgrading an existing checkout, move the previous `.local/toolchain` directory aside before bootstrap.
+
+The [CI workflow](../.github/workflows/ci.yml) verifies native architecture on macOS arm64, Linux x86-64 and Linux ARM64. The [shard fixtures](../tests/test_shards.py) check reordered listings, missing indices and the selection budget. The [lock tests](../tests/test_lock.py) independently calculate local identities, check remote drift before asset requests and exercise the Action and MCP adapters.
+
 The first command needs network access. The regular tests use local files and a loopback HTTP server. They require Python 3.10+ and use only its standard library. HTTP cases need `/usr/bin/curl`. HTTPS and mock registry checks require the OpenSSL command-line utility. Check test skips when comparing platforms. Two checks use macOS system images and signature tools. The ad-hoc modification check requires a build with a supported ad-hoc signature.
 
 The Blood tests exercise the core parser, limits, output and comparisons. The CLI tests generate byte-level fixtures independently of the parser. Among other checks they scan every prefix retaining recognizable magic from seven small ELF, PE, Mach-O, universal Mach-O, GGUF, ZIP and TAR samples. The tests also compare whole-file SHA-256 and Merkle roots with Python, verify real HTTP ranges against a synthetic 8 GiB resource, check mixed revisions and ensure an unchanged header cannot establish weight equality.
+
+On Apple Silicon macOS, the v0.4.0 development build passed 65 Blood tests and 181 Python integration tests in each of the default, ASan and UBSan runs. Five historical benchmark evidence tests passed separately. Both static Linux executables cross-compiled and passed local ELF inspection. Native Linux test results require the CI runners. The lockfile SARIF reports for exit codes 0, 1 and 2 passed schema validation.
 
 On Apple Silicon macOS the public v0.3.0 tree passed 61 Blood tests and 169 Python integration tests in each of the default, ASan and UBSan runs. Five historical benchmark evidence tests also passed via `python3 -m unittest discover -s bench`. The model corpus test alone covered 26 complete fixtures, 3,560 shorter prefixes and 2,160 deterministic noise inputs. These are inputs to one test, not additional tests. Some fixture lengths vary across Python and compression library versions.
 
@@ -89,7 +95,7 @@ The normal `make` target reuses the development compiler store. Run `make releas
 
 The earlier release candidate's incremental macOS build had different generated symbol identifiers and a different binary SHA-256 from the clean builds. Two independent source extractions and a fresh store in the original checkout produced the same macOS executable on the validation host. The incremental and clean executables returned identical JSON and exit codes on all 5,746 corpus inputs. These observations apply to that toolchain and machine. Always measure the exact executable you intend to ship.
 
-Include the [dependency notices](../THIRD_PARTY.md) with binary distributions. A source-only snapshot can be produced with `git archive --format=tar.gz --prefix=blood-triage-v0.3.0/ -o build/blood-triage-v0.3.0-source.tar.gz 'HEAD^{tree}'` from a committed tree. Check the contents, build the extracted sources and verify checksums before sharing a release.
+Include the [dependency notices](../THIRD_PARTY.md) with binary distributions. A source-only snapshot can be produced with `git archive --format=tar.gz --prefix=blood-triage-v0.4.0/ -o build/blood-triage-v0.4.0-source.tar.gz 'HEAD^{tree}'` from a committed tree. Check the contents, build the extracted sources and verify checksums before sharing a release.
 
 ## Extra checks
 

@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.0 · unreleased
+
+- Pin Blood 0.0.22 and all five package dependencies. Bound whole-file reads on the checked descriptor.
+- Check split GGUF sequences and reserve Hub selection space for model companions.
+- Verify reviewed model lockfiles from the CLI, MCP server and GitHub Action. Report policy failures, identity drift and partial coverage.
+- Add native CI for Apple Silicon and both Linux architectures.
+
 ## [0.3.0](https://github.com/0xkernveil/BloodTriage) · experimental
 
 ### Compare model revisions

@@ -12,12 +12,18 @@ sys.path.insert(0, str(ACTION / "mcp"))
 from targets import local_path, model_url, scanner_env  # noqa: E402
 
 
-def scan(workspace, target, level, limit, anchor, binary, output, max_model_kib='98304'):
+def scan(workspace, target, level, limit, anchor, binary, output, max_model_kib='98304', lockfile=''):
     if level not in {"info", "warning", "error"} or not limit.isascii() or not limit.isdecimal() or not 1 <= int(limit) <= 128:
         raise ValueError("Invalid threshold or file limit")
     if not max_model_kib.isascii() or not max_model_kib.isdecimal() or not 64 <= int(max_model_kib) <= 98304:
         raise ValueError("Invalid response body budget")
-    cmd = [binary, "model", "--sarif", "--fail-on", level, "--max-model-files", limit,
+    if bool(target) == bool(lockfile):
+        raise ValueError("Provide exactly one of model or lockfile")
+    if lockfile:
+        if level == "info" or not local_path(lockfile, workspace).is_file():
+            raise ValueError("Expected a regular lockfile and fail-on warning or error")
+        target = lockfile
+    cmd = [binary, "verify-lock" if lockfile else "model", "--sarif", "--fail-on", level, "--max-model-files", limit,
            "--max-model-kib", max_model_kib]
     remote = "://" in target
     if remote:
@@ -63,7 +69,8 @@ def main():
     if env["UPLOAD"] == "true" and "://" in env["TARGET"] and not anchor:
         raise ValueError("Set sarif-anchor to the file declaring the remote model")
     rc = scan(workspace, env["TARGET"], env["FAIL_ON"], env["MAX_FILES"], anchor,
-              ACTION / "build" / "blood-triage", output, env.get("MAX_MODEL_KIB", "98304"))
+              ACTION / "build" / "blood-triage", output, env.get("MAX_MODEL_KIB", "98304"),
+              env.get("LOCKFILE", ""))
     with Path(env["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as f:
         f.write(f"sarif-file={output}\nexit-code={rc}\n")
 

@@ -132,3 +132,34 @@ test "a pinned ONNX variant is selectable without an automatic scan of its sibli
     assert direct.outside[0].reason == "selection"
     assert inventory(repository("$link/tree/main/onnx")?, doc)?.items.len() == 2
 }
+
+test "GGUF shard groups distinguish folders, totals and missing endpoints" {
+    assert gguf_shard("m-00001-of-00004.gguf").is_some()
+    for name in ["m-0001-of-00004.gguf", "m-0000a-of-00004.gguf", "m-00001-of-00004.bin", "m.gguf"] {
+        assert gguf_shard(name).is_none()
+    }
+    let r = Report { path: "fixture" }
+    check_shards(mut r, [
+        ListingEntry { name: "a/m-00002-of-00002.gguf" },
+        ListingEntry { name: "b/m-00002-of-00002.gguf" },
+        ListingEntry { name: "a/m-00001-of-00002.gguf" },
+        ListingEntry { name: "c/m-00001-of-00002.gguf" },
+        ListingEntry { name: "d/m-00001-of-00002.gguf" },
+        ListingEntry { name: "d/m-00002-of-00003.gguf" },
+        ListingEntry { name: "e/m-00000-of-00000.gguf" }
+    ])
+    assert r.findings.len() == 4 && r.findings[0].message.contains("00001-of-00002")
+    assert r.findings[1].message.contains("00002-of-00002")
+    assert r.findings[2].id == "gguf.shard_sequence" && r.findings[3].id == "gguf.shard_sequence"
+}
+
+test "GGUF selection keeps companions and distinct first shards before later members" {
+    let inv = Inventory { revision: "local" }
+    for name in ["a-00002-of-00002.gguf", "z.gguf", "a-00001-of-00002.gguf", "README.md", "model.py", "config.json"] {
+        inv.items.push(Candidate { kind: asset_kind(name), name: name.clone(), url: "" })
+    }
+    order_candidates(mut inv.items, 5)
+    select_gguf(mut inv, 5)
+    assert inv.items.len() == 5 && inv.items[2].kind == .Card && inv.items[4].name == "z.gguf"
+    assert inv.outside[0].name == "a-00002-of-00002.gguf"
+}

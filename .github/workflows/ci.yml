@@ -1,0 +1,60 @@
+name: BloodTriage CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: ${{ matrix.host }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - host: macOS arm64
+            runner: macos-26
+            arch: arm64
+          - host: Linux x86_64
+            runner: ubuntu-24.04
+            arch: x86_64
+          - host: Linux ARM64
+            runner: ubuntu-24.04-arm
+            arch: aarch64
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      - name: Confirm native architecture
+        env:
+          EXPECTED_ARCH: ${{ matrix.arch }}
+        run: |
+          uname -sm
+          test "$(uname -m)" = "$EXPECTED_ARCH"
+      - name: Install Linux build tools
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang-19 curl openssl
+          echo "BLOOD_CC=clang-19" >> "$GITHUB_ENV"
+      - name: Bootstrap and verify the native scanner
+        env:
+          BLOOD_NO_VERDICT_CACHE: "1"
+        run: make bootstrap && make verify
+      - name: Check saved evidence
+        run: |
+          python3 -m unittest discover -s bench -p 'test_*.py'
+          python3 scripts/scan_public_pack.py --check

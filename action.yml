@@ -1,6 +1,6 @@
 # https://github.com/0xkernveil/BloodTriage
 name: BloodTriage model preflight
-description: Inspect one public model link or workspace model package and generate SARIF 2.1.0
+description: Inspect a model or verify a workspace lockfile and generate SARIF 2.1.0
 author: 0xkernveil
 branding:
   icon: shield
@@ -8,9 +8,14 @@ branding:
 inputs:
   model:
     description: Public Hugging Face or Ollama model URL, or path below GITHUB_WORKSPACE
-    required: true
+    required: false
+    default: ''
+  lockfile:
+    description: Workspace models.lock.json file, mutually exclusive with model
+    required: false
+    default: ''
   fail-on:
-    description: Minimum severity for a nonzero exit (info, warning or error)
+    description: Minimum severity for a nonzero exit (warning or error for lockfiles, also info for models)
     default: warning
   max-model-files:
     description: Maximum selected files from 1 to 128
@@ -45,6 +50,7 @@ runs:
       id: scan
       shell: bash
       env:
+        LOCKFILE: ${{ inputs.lockfile }}
         TARGET: ${{ inputs.model }}
         FAIL_ON: ${{ inputs.fail-on }}
         MAX_FILES: ${{ inputs.max-model-files }}

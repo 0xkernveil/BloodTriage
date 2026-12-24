@@ -1,6 +1,6 @@
 namespace triage
 
-priv const VERSION: str = "0.3.0"
+priv const VERSION: str = "0.4.0"
 priv const MIB: u64 = 1048576
 priv const MAX_FINDINGS: u64 = 128
 
@@ -9,6 +9,7 @@ priv struct Options {
     priv paths: Vec<str> = []
     priv literal_from: u64 = std.u64.MAX
     priv output: str = "text"
+    priv offline: bool = false
     priv bom: bool = false
     priv verbose: bool = false
     priv full: bool = false
@@ -122,6 +123,7 @@ priv struct Bundle {
     priv revision: str
     priv listed: u64
     priv candidates: u64
+    priv outside_selection: u64 = 0
     priv checked: u64 = 0
     priv failed: u64 = 0
     priv skipped: u64 = 0
