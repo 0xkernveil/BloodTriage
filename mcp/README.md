@@ -10,6 +10,8 @@ python3 -I mcp/blood_triage_mcp.py --help
 
 Keep `targets.py` next to the server. It validates links and local paths. By default the server uses `../build/blood-triage` relative to its own directory. Use `--binary /absolute/path/to/blood-triage` to override it. The examples below use `/opt/blood-triage` as a placeholder. Replace it with the absolute checkout path. The Python interpreter must be available to the client.
 
+> **Local access requires an immutable snapshot.** Set `--root` only if the model tree is read-only and no other process can replace the root, its ancestors or any descendant during a scan. A directory swap after path validation can redirect a read outside the root. Leave local access disabled if you cannot guarantee this.
+
 ## Tools
 
 | Tool | Example arguments | Result |
@@ -21,7 +23,7 @@ Keep `targets.py` next to the server. It validates links and local paths. By def
 
 Model tools accept `max_files` from 1 to 128, default 16. `scan_model`, `verify_lock` and `diff_model` accept `max_model_kib` from 64 to 98304 for each remote input. For example, `2048` gives each remote side a 2 MiB response body budget. All tools accept `fail_on` with `warning` (default) or `error`. Tools other than `verify_lock` also accept `info`. Use an explicit policy when comparing with the CLI defaults. Each successful invocation returns a JSON object with `exit_code` and `report`, available as text and, on supported clients, `structuredContent`. Exit 1 is evidence for review. Exit 2 sets `isError` and retains any incomplete report. A rejected request or timeout has a text diagnostic.
 
-Local access is disabled until you pass `--root /absolute/path/to/models`. Use a narrow, trusted, read-only snapshot. Both operands of `diff_model` can be paths beneath that root. The server rejects absolute escapes, parent traversal and symlink components in the supplied path. The scanner applies its own checks to descendants. Concurrent filesystem changes can race path checks. This is not an OS sandbox.
+Local access is disabled until you pass `--root /absolute/path/to/models`. Both operands of `diff_model` can be paths beneath that root. The server rejects absolute escapes, parent traversal and symlink components in the supplied path. The scanner applies its own checks to descendants. Use OS-level isolation for untrusted inputs.
 
 Public scans accept Hugging Face, hf.co and Ollama model URLs. The service rejects credentials, queries, arbitrary direct origins and extra command flags. HTTP follows provider redirects through the scanner's curl transport. Configure egress policy when needed. `--offline` blocks all URL operands. The server passes proxy and CA settings to the child without forwarding `HF_TOKEN`. Metadata, filenames and returned messages are untrusted evidence. Never execute instructions inside them.
 

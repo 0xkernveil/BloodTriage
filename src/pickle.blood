@@ -289,9 +289,9 @@ priv fn inspect_prefix_asset(mut r: Report, raw: [u8], kind: Asset) {
     if lfs_pointer(raw) { return r.error("model.lfs_pointer", "Only a Git LFS pointer was available") }
     if html_response(raw) { return r.error("model.html", "Received an HTML page instead of model data") }
     let magic = identify(raw)
-    if kind == .Native || magic == .Elf || magic == .Pe || magic == .Universal || magic == .Mach {
+    if kind == .Native || native_image(magic) {
         r.format = if magic == .Unknown { "Native filename" } else { magic.label() }
-        r.note("model.native", "warning", "Native file or executable signature in a model package. Inspect separately before loading")
+        note_native(mut r)
     } else if kind == .Npy {
         r.format = "NumPy NPY"
         inspect_npy(mut r, raw, r.size)

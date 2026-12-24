@@ -5,6 +5,14 @@ priv struct Loaded {
     priv archive_bytes: std.bytes.Bytes = std.bytes.Bytes.new()
 }
 
+priv fn native_image(kind: Kind) -> bool {
+    kind == .Elf || kind == .Pe || kind == .Universal || kind == .Mach
+}
+
+priv fn note_native(mut r: Report) {
+    r.note("model.native", "warning", "Native file or executable signature in a model package. Inspect separately before loading")
+}
+
 priv fn analyze_bytes(mut r: Report, kind: Kind, b: [u8], opts: Options) {
     r.format = kind.label()
     r.size = b.len()
@@ -160,6 +168,7 @@ priv fn read_local(path: str, opts: Options, mut scratch: std.bytes.Bytes) -> Lo
     r.format = kind.label()
     r.bytes_read = scratch.len()
     r.scope = "prefix"
+    if opts.action == "model" && native_image(kind) { note_native(mut r) }
     let mislabeled = kind != .Gguf && std.text.ascii_lower_str(path).ends_with(".gguf")
     if kind == .Unknown {
         if !mislabeled { r.unsupported("Unrecognized file magic") }

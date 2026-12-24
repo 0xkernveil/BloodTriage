@@ -331,7 +331,8 @@ priv fn check_shards(mut r: Report, listing: Vec<ListingEntry>) {
 // their slots. Unrelated GGUF files still count against the scan budget.
 priv fn gguf_variant(name: str) -> bool {
     let lower = std.text.ascii_lower_str(name)
-    if !lower.ends_with(".gguf") { return false }
+    // Adapter weights remain policy inputs even when quantized or split.
+    if !lower.ends_with(".gguf") || adapter_weight(name) { return false }
     if gguf_shard(name) is .Some(part) && part.index > 1 { return true }
     let leaf = std.path.file_name(lower) ?? ""
     for i in 0..leaf.len() - 1 {

@@ -7,10 +7,12 @@ import tempfile
 import unittest
 
 from mock_registry import mock_registry
-from support import BINARY, cli, ids, model
+from native import elf, mach, pe, universal
+from support import BINARY, cli, ids, model, one
 from test_action import action_scan
 from test_mcp import client
 from test_model_formats import archive, keras, npy
+from test_safetensors import entry, wire
 
 
 def sha(raw):
@@ -75,6 +77,61 @@ class LockTests(unittest.TestCase):
             (folder / name).unlink()
         (folder / "unknown.dat").write_bytes(b"unknown")
         self.assertIn("lock.incomplete", ids(self.check_lock(2)[0]))
+
+    def test_plain_python_standalone_and_with_safetensors(self):
+        folder = self.root / "model"
+        folder.mkdir()
+        source = b"def identity(x):\n    return x\n"
+        weights = wire({"a": entry()}) + b"x"
+        (folder / "helper.py").write_bytes(source)
+        (folder / "model.safetensors").write_bytes(weights)
+        tree = sha(f"{sha(source)}  helper.py\n{sha(weights)}  model.safetensors\n".encode())
+        models = [{"path": "model/helper.py", "sha256": sha(source)}, {"path": "model", "sha256": tree}]
+        for allowed in (False, True):
+            self.policy["allow_custom_code"] = allowed
+            self.write(*models)
+            rows = self.check_lock(int(not allowed), "--fail-on", "warning", mode="--bom")
+            for row, item in zip(rows, models, strict=True):
+                self.assertEqual(row["observed"], item["sha256"])
+                self.assertEqual(ids(row), set() if allowed else {"policy.custom_code"})
+                self.assertEqual(row["bom"]["external_code"],
+                                 [{"path": "helper.py", "id": "model.python", "level": "info"}])
+
+    def test_extensionless_native_images(self):
+        models = []
+        for name, raw in [("elf", elf()), ("pe", pe()), ("mach", mach()), ("fat", universal())]:
+            (self.root / name).write_bytes(raw)
+            models.append({"path": name, "sha256": sha(raw)})
+        self.write(*models)
+        rows = self.check_lock(1, mode="--bom")
+        for row, item in zip(rows, models, strict=True):
+            self.assertEqual(row["observed"], item["sha256"])
+            self.assertIn("policy.custom_code", ids(row))
+            self.assertEqual(row["bom"]["external_code"],
+                             [{"path": item["path"], "id": "model.native", "level": "warning"}])
+            self.assertNotIn("model.native", ids(one(self.root / item["path"])))
+        self.policy["allow_custom_code"] = True
+        self.write(*models)
+        for row in self.check_lock():
+            self.assertIn("model.native", ids(row))
+            self.assertNotIn("policy.custom_code", ids(row))
+
+    @unittest.skipUnless(shutil.which("openssl"), "requires TLS fixture tools")
+    def test_hub_gguf_quant_selection_preserves_adapter_weights(self):
+        rev = "c" * 40
+        catalog = f"/api/models/o/r/revision/{rev}?expand=sha&expand=siblings"
+        adapter = "adapter_model-Q8_0.gguf"
+        names = ["a-Q4.gguf", "a-Q5.gguf", adapter]
+        pages = {catalog: json.dumps({"sha": rev, "siblings": [{"rfilename": n} for n in names]}).encode()}
+        pages.update({f"/o/r/resolve/{rev}/{n}": (self.data, len(self.data)) for n in names})
+        self.write({"source": "https://hf.co/o/r", "revision": rev})
+        with mock_registry(pages):
+            row = self.check_lock(1, "--max-model-files", "2", mode="--bom")[0]
+        self.assertEqual(row["observed"], rev)
+        self.assertEqual(ids(row), {"policy.custom_code"})
+        self.assertEqual(row["coverage"]["outside_selection"], 1)
+        self.assertEqual(row["coverage"]["unchecked_preview"][0]["name"], "a-Q5.gguf")
+        self.assertEqual([f["name"] for f in row["bom"]["files"] if f["adapter_weight"]], [adapter])
 
     def test_pickle_policy_weights_containers_and_numeric_arrays(self):
         files = {"m.pkl": b"\x80\x04N.", "m.pt": archive([("m/data.pkl", b"\x80\x04N.")]),

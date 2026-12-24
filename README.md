@@ -111,7 +111,7 @@ make bootstrap && make
 make demo
 ```
 
-Bootstrap verifies the pinned Blood compiler archive and fetches five locked dependencies. The offline demo compares two synthetic GGUF files. Look for a changed template and 12 extra bytes starting with `MZ`. The standalone executable is `build/blood-triage`. Remote checks call `/usr/bin/curl`.
+Bootstrap verifies the downloaded archive, checks the compiler binary on every run and fetches five locked dependencies. The offline demo compares two synthetic GGUF files. Look for a changed template and 12 extra bytes starting with `MZ`. The standalone executable is `build/blood-triage`. Remote checks call `/usr/bin/curl`.
 
 ### Inspect a model and save its BOM
 
