@@ -1,0 +1,50 @@
+namespace triage
+
+priv const SARIF_OPEN: str = r#"{"$schema":"https://json.schemastore.org/sarif-2.1.0.json","version":"2.1.0","runs":[{"tool":{"driver":{"name":"blood-triage","version":"#
+priv const SARIF_RESULTS: str = r#"}},"results":["#
+
+priv fn sarif_uri(path: str) -> str {
+    if is_http_url(path) {
+        let uri = std.bytes.Bytes.with_capacity(path.len())
+        for i in 0..path.len() {
+            let c = path.byte(i)
+            let escape = c == '%' && (i + 2 >= path.len() ||
+                std.enc.hex_nibble(path.byte(i + 1)).is_none() || std.enc.hex_nibble(path.byte(i + 2)).is_none())
+            if c <= 32 || c >= 127 || escape || c == '"' || c == '<' || c == '>' ||
+                c == '\\' || c == '^' || c == '`' || c == '{' || c == '|' || c == '}' {
+                uri.push_byte('%')
+                uri.push_byte(std.enc.hex_digit_upper(c.to_u64() >> 4))
+                uri.push_byte(std.enc.hex_digit_upper(c.to_u64() & 15))
+            } else { uri.push_byte(c) }
+        }
+        return uri.to_str() ?? ""
+    }
+    let s = if path.starts_with("/") { "file://" } else { "./" }
+    std.enc.push_percent(mut s, path, .Path)
+    s
+}
+
+priv fn sarif_result(mut out: Output, path: str, finding: Finding)
+    needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let line = if out.results == 0 { "" } else { "," }
+    line.push(r#"{"ruleId":"#)
+    line.push(std.json.encode(finding.id))
+    line.push(r#","level":"#)
+    line.push(std.json.encode(if finding.level == "info" { "note" } else { finding.level.clone() }))
+    line.push(r#","message":{"text":"#)
+    line.push(std.json.encode(finding.message))
+    line.push(r#"},"locations":[{"physicalLocation":{"artifactLocation":{"uri":"#)
+    line.push(std.json.encode(sarif_uri(path)))
+    line.push("}}}]}")
+    std.sys.Stdio.write_out(line)?
+    out.results += 1
+}
+
+priv fn sarif_report(mut out: Output, r: Report) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    for f in r.findings { sarif_result(mut out, r.path, f)? }
+    if r.omitted_findings > 0 {
+        sarif_result(mut out, r.path, Finding {
+            id: "limit.findings", level: "warning", message: "${r.omitted_findings} additional findings omitted"
+        })?
+    }
+}

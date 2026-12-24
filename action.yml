@@ -1,0 +1,70 @@
+# https://github.com/0xkernveil/BloodTriage
+name: BloodTriage model preflight
+description: Inspect one public model link or workspace model package and generate SARIF 2.1.0
+author: 0xkernveil
+branding:
+  icon: shield
+  color: red
+inputs:
+  model:
+    description: Public Hugging Face or Ollama model URL, or path below GITHUB_WORKSPACE
+    required: true
+  fail-on:
+    description: Minimum severity for a nonzero exit (info, warning or error)
+    default: warning
+  max-model-files:
+    description: Maximum selected files from 1 to 128
+    default: '16'
+  max-model-kib:
+    description: HTTP response body budget in KiB from 64 to 98304 per remote input
+    default: '98304'
+  upload-sarif:
+    description: Upload to GitHub Code Scanning with security-events write permission
+    default: 'false'
+  sarif-anchor:
+    description: Checked-in declaration file for remote alerts, required for remote uploads
+    default: ''
+outputs:
+  sarif-file:
+    description: Absolute path to the generated SARIF file on the runner
+    value: ${{ steps.scan.outputs.sarif-file }}
+  exit-code:
+    description: Scanner exit code before upload
+    value: ${{ steps.scan.outputs.exit-code }}
+runs:
+  using: composite
+  steps:
+    - name: Build the pinned scanner
+      shell: bash
+      run: |
+        set -euo pipefail
+        cd "$GITHUB_ACTION_PATH"
+        make bootstrap
+        make release
+    - name: Inspect the model
+      id: scan
+      shell: bash
+      env:
+        TARGET: ${{ inputs.model }}
+        FAIL_ON: ${{ inputs.fail-on }}
+        MAX_FILES: ${{ inputs.max-model-files }}
+        MAX_MODEL_KIB: ${{ inputs.max-model-kib }}
+        UPLOAD: ${{ inputs.upload-sarif }}
+        SARIF_ANCHOR: ${{ inputs.sarif-anchor }}
+      run: python3 -I "$GITHUB_ACTION_PATH/scripts/action_scan.py"
+    - name: Upload results before applying the gate
+      if: inputs.upload-sarif == 'true'
+      uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+      with:
+        sarif_file: ${{ steps.scan.outputs.sarif-file }}
+        category: blood-triage-model
+    - name: Apply the policy
+      shell: bash
+      env:
+        SCAN_EXIT: ${{ steps.scan.outputs.exit-code }}
+      run: |
+        case "$SCAN_EXIT" in
+          0) exit 0 ;;
+          1) echo "Blood Triage found a signal at or above the policy threshold" >&2; exit 1 ;;
+          *) echo "Blood Triage could not complete the scan" >&2; exit 2 ;;
+        esac

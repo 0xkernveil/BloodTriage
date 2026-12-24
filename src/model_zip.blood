@@ -1,0 +1,130 @@
+namespace triage
+
+// The selection policy is shared by fully buffered archives and sparse reads.
+// No member path is ever passed to the filesystem or an external command.
+@derive(Copy, Eq)
+priv enum ZipPart { Skip, KerasConfig, Array, ArrayProbe, Data, Constants, Source }
+
+@derive(Copy)
+priv struct ModelZip {
+    priv kind: Asset
+    priv data: bool = false
+    priv config: bool = false
+    priv arrays: u64 = 0
+    priv code: bool = false
+    priv constants: bool = false
+    priv expanded: u64 = 0
+    priv stats: ArchiveInfo = ArchiveInfo {}
+}
+
+priv fn choose_member(mut r: Report, mut z: ModelZip, name: str) -> ZipPart {
+    z.stats.entries += 1
+    if !safe_archive_name(name) || name.contains("\x00") || name.contains("//") ||
+        name.starts_with("./") || name.contains("/./") {
+        r.invalid("model.archive_path", "Unsafe or ambiguous model archive member path")
+        return .Skip
+    }
+    if z.kind == .Keras {
+        if name != "config.json" { return .Skip }
+        z.config = true
+        return .KerasConfig
+    }
+    if z.kind == .Npz {
+        if !std.text.ascii_lower_str(name).ends_with(".npy") { return .ArrayProbe }
+        z.arrays += 1
+        return .Array
+    }
+    if name == "data.pkl" || name.ends_with("/data.pkl") {
+        if z.data {
+            r.invalid("model.archive_duplicate", "Multiple data.pkl records in a checkpoint")
+            return .Skip
+        }
+        z.data = true
+        return .Data
+    }
+    if name == "constants.pkl" || name.ends_with("/constants.pkl") {
+        z.constants = true
+        r.once("torchscript.constants", "warning", "TorchScript constants.pkl included. Its references require review before loading")
+        return .Constants
+    }
+    if name.ends_with(".py") && (name.starts_with("code/") || name.contains("/code/")) {
+        z.code = true
+        r.once("torchscript.code", "warning", "TorchScript archive contains packaged Python source. Treat it as code")
+        return .Source
+    }
+    .Skip
+}
+
+priv fn consume_member(mut r: Report, mut z: ModelZip, part: ZipPart, raw: [u8], size: u64) {
+    z.stats.scanned += 1
+    z.stats.unpacked_bytes += raw.len()
+    match part {
+        .KerasConfig => {
+            keras_config(mut r, raw) catch {
+                std.json.Bad { .. } => r.invalid("keras.config", "Malformed Keras JSON or serialization fields"),
+                ModelDataError { message } => r.invalid("keras.config", message),
+            }
+        },
+        .Array | .ArrayProbe => {
+            // NPZ keys can address NPY data without the conventional suffix.
+            if part == .Array || std.bytes.starts_with(raw, b"\x93NUMPY") {
+                inspect_npy(mut r, raw, size)
+            } else {
+                r.once("numpy.unclassified_member", "warning", "Non-NPY member in NPZ archive. Review for possible pickle content")
+            }
+        },
+        .Data | .Constants => inspect_pickle(mut r, raw, false),
+        .Source => {
+            if !std.bytes.is_valid_utf8(raw) { r.invalid("torchscript.encoding", "Expected UTF-8 packaged Python source") }
+            else { inspect_python(mut r, raw) }
+        },
+        .Skip => (),
+    }
+}
+
+priv fn finish_model_zip(mut r: Report, z: ModelZip) {
+    let stats = z.stats
+    stats.skipped = stats.entries - stats.scanned
+    r.archive = .Some(stats)
+    if z.code || z.constants { r.format = "TorchScript" }
+    if r.status == "invalid" || r.status == "error" || r.status == "unsupported" { return }
+    if z.kind == .Keras && !z.config { r.invalid("keras.config", "Missing root config.json in Keras archive") }
+    if z.kind == .Npz && z.arrays == 0 { r.invalid("numpy.archive", "NPZ archive has no .npy entries") }
+    if z.kind == .Pickle && !z.data && !z.code && !z.constants { r.unsupported("No data.pkl entry in the checkpoint ZIP") }
+}
+
+priv fn member_budget(mut r: Report, mut z: ModelZip, n: u64) -> bool {
+    if n > TEXT_LIMIT || n > 4 * TEXT_LIMIT - z.expanded {
+        r.error("limit.model_zip", "Selected ZIP metadata exceeds the per-entry or aggregate expansion budget")
+        return false
+    }
+    z.expanded += n
+    true
+}
+
+priv fn small_model_zip(mut r: Report, raw: [u8], kind: Asset) {
+    let policy = zip.Options {
+        max_entries: MEMBER_LIMIT, max_archive_bytes: 4 * TEXT_LIMIT, max_entry_bytes: 0x7fffffffffffffff,
+        max_inflate_bytes: TEXT_LIMIT, max_inflated_bytes: 0x7fffffffffffffff
+    }
+    let archive = match (try zip.Archive.from_bytes_with(raw, policy)) {
+        .Ok(a) => move a, .Err(e) => return zip_failure(mut r, e),
+    }
+    let z = ModelZip { kind: kind }
+    defer finish_model_zip(mut r, z)
+    let entries = archive.entries()
+    for i in 0..entries.len() {
+        let entry = entries[i]
+        let part = choose_member(mut r, mut z, entry.path)
+        if part == .Skip { continue }
+        if (entry.external_attrs >> 16) & 0xf000 == 0xa000 {
+            r.invalid("model.archive_path", "Selected ZIP member is a symlink")
+            continue
+        }
+        if !member_budget(mut r, mut z, entry.uncompressed_size) { continue }
+        let data = match (try archive.bytes_at(i, policy)) {
+            .Ok(d) => move d, .Err(e) => { zip_failure(mut r, e); continue },
+        }
+        consume_member(mut r, mut z, part, data.view_of(), data.len())
+    }
+}

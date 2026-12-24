@@ -1,0 +1,321 @@
+namespace triage
+
+// Read opcodes as data only. Never import modules, build objects, invoke a
+// reducer, or let a GLOBAL/extension/persistent ID resolve a runtime object.
+// Keep only offsets of adjacent name strings, not a reconstruction stack.
+@derive(Copy)
+priv struct WordSpan {
+    priv at: u64 = 0
+    priv len: u64 = 0
+}
+
+priv struct PickleScan {
+    priv prev: WordSpan = WordSpan {}
+    priv last: WordSpan = WordSpan {}
+    priv memo: std.Map<u64, WordSpan> = std.Map.new()
+    priv globals: u64 = 0
+    priv unresolved: u64 = 0
+    priv reducers: u64 = 0
+    priv dangerous: u64 = 0
+    priv first_module: str = ""
+    priv ops: u64 = 0
+}
+
+priv fn dangerous_global(module: [u8], symbol: [u8]) -> bool {
+    if std.bytes.eq(module, "os") || std.bytes.eq(module, "posix") || std.bytes.eq(module, "nt") ||
+        std.bytes.eq(module, "subprocess") || std.bytes.eq(module, "ctypes") ||
+        std.bytes.eq(module, "importlib") || std.bytes.eq(module, "runpy") ||
+        std.bytes.eq(module, "socket") || std.bytes.eq(module, "urllib.request") ||
+        std.bytes.eq(module, "requests") || std.bytes.eq(module, "shutil") ||
+        std.bytes.eq(module, "sys") || std.bytes.eq(module, "webbrowser") { return true }
+    if std.bytes.eq(module, "builtins") || std.bytes.eq(module, "__builtin__") {
+        return std.bytes.eq(symbol, "exec") || std.bytes.eq(symbol, "eval") ||
+            std.bytes.eq(symbol, "compile") || std.bytes.eq(symbol, "__import__") ||
+            std.bytes.eq(symbol, "getattr") || std.bytes.eq(symbol, "open") ||
+            std.bytes.eq(symbol, "breakpoint") || std.bytes.eq(symbol, "input")
+    }
+    (std.bytes.eq(module, "pickle") || std.bytes.eq(module, "_pickle") ||
+        std.bytes.eq(module, "marshal") || std.bytes.eq(module, "dill")) &&
+        (std.bytes.eq(symbol, "loads") || std.bytes.eq(symbol, "load"))
+}
+
+priv fn record_global(mut scan: PickleScan, b: [u8], module: WordSpan, symbol: WordSpan) {
+    if module.len == 0 || module.len > 512 || symbol.len == 0 || symbol.len > 512 {
+        scan.unresolved += 1
+        return
+    }
+    let m = b[module.at..module.at + module.len]
+    let s = b[symbol.at..symbol.at + symbol.len]
+    if !std.bytes.is_ascii(m) || !std.bytes.is_ascii(s) ||
+        std.bytes.find_byte(m, 0, m.len(), 92) < m.len() || std.bytes.find_byte(s, 0, s.len(), 92) < s.len() {
+        scan.unresolved += 1
+        return
+    }
+    scan.globals += 1
+    if dangerous_global(m, s) {
+        // Only a module from the fixed list above. Never print object names
+        // or data strings whose contents are controlled by the input.
+        if scan.dangerous == 0 { scan.first_module = std.text.from_utf8_slice(m) ?? "" }
+        scan.dangerous += 1
+    }
+}
+
+priv fn pickle_word(mut scan: PickleScan, span: WordSpan) {
+    scan.prev = scan.last
+    scan.last = span
+}
+
+priv fn pickle_uint(b: [u8], mut at: u64, width: u64) -> Option<u64> {
+    if !fits(b, at, width) { return .None }
+    let start = at
+    at += width
+    .Some(match width {
+        1 => b[start].to_u64(), 2 => std.bytes.load_u16_le(b, start).to_u64(),
+        4 => std.bytes.load_u32_le(b, start).to_u64(), _ => std.bytes.load_u64_le(b, start),
+    })
+}
+
+priv fn pickle_line(b: [u8], mut at: u64) -> Option<WordSpan> {
+    let end = std.bytes.find_byte(b, at, b.len(), 10)
+    if end == b.len() { return .None }
+    let span = WordSpan { at: at, len: end - at }
+    at = end + 1
+    .Some(span)
+}
+
+priv fn pickle_slot(b: [u8], mut at: u64, op: u8) -> Option<u64> {
+    if op == 'g' || op == 'p' {
+        let span = pickle_line(b, mut at)?
+        if span.len == 0 || span.len > 10 { return .None }
+        let number = std.text.from_utf8_slice(b[span.at..span.at + span.len]) ?? (return .None)
+        return .Some(std.num.parse_u64(number) ?? (return .None))
+    }
+    pickle_uint(b, mut at, if op == 'h' || op == 'q' { 1u64 } else { 4u64 })
+}
+
+// Return the first byte after STOP, or an explicit incomplete inspection.
+// Skip binary and string operands by length, never search payload text
+// for opcode bytes. FRAME has a length but its contents are opcodes.
+priv fn pickle_stream(mut scan: PickleScan, b: [u8], start: u64) -> Option<u64> {
+    let at = start
+    let frame_end: u64 = 0
+    scan.last = WordSpan {}
+    scan.prev = WordSpan {}
+    scan.memo.clear()
+    while at < b.len() && scan.ops < 500000 {
+        if at > frame_end && frame_end != 0 { return .None }
+        if at == frame_end { frame_end = 0 }
+        scan.ops += 1
+        let op = b[at]
+        at += 1
+        match op {
+            '.' => {
+                if at == start + 1 || (frame_end != 0 && frame_end != at) { return .None }
+                return .Some(at)
+            },
+            0x80 => { if pickle_uint(b, mut at, 1)? > 5 { return .None } },
+            0x95 => {
+                let n = pickle_uint(b, mut at, 8)?
+                if frame_end != 0 || !fits(b, at, n) { return .None }
+                frame_end = at + n
+                continue
+            },
+            'c' | 'i' => {
+                let module = pickle_line(b, mut at)?
+                let symbol = pickle_line(b, mut at)?
+                record_global(mut scan, b, module, symbol)
+            },
+            0x93 => {
+                let a = scan.prev
+                let z = scan.last
+                record_global(mut scan, b, a, z)
+            },
+            0x82 | 0x83 | 0x84 => {
+                let _ = pickle_uint(b, mut at, if op == 0x82 { 1u64 } else if op == 0x83 { 2u64 } else { 4u64 })?
+                scan.unresolved += 1
+            },
+            'g' | 'h' | 'j' => {
+                let slot = pickle_slot(b, mut at, op)?
+                let word = scan.memo.lookup(slot)?
+                pickle_word(mut scan, word)
+                continue
+            },
+            'p' | 'q' | 'r' | 0x94 => {
+                let slot = if op == 0x94 { scan.memo.len() } else { pickle_slot(b, mut at, op)? }
+                if scan.memo.len() >= 65536 { return .None }
+                scan.memo.insert(slot, scan.last)
+                continue
+            },
+            0x8c | 'X' | 0x8d | 'U' | 'T' | 'C' | 'B' | 0x8e | 0x96 | 0x8a | 0x8b => {
+                let width = match op {
+                    0x8c | 'U' | 'C' | 0x8a => 1u64,
+                    'X' | 'T' | 'B' | 0x8b => 4u64,
+                    _ => 8u64,
+                }
+                let n = pickle_uint(b, mut at, width)?
+                if !fits(b, at, n) { return .None }
+                let span = WordSpan { at: at, len: n }
+                at += n
+                if op == 0x8c || op == 'X' || op == 0x8d || op == 'U' || op == 'T' {
+                    pickle_word(mut scan, span)
+                    continue
+                }
+            },
+            'V' => {
+                let line = pickle_line(b, mut at)?
+                pickle_word(mut scan, line)
+                continue
+            },
+            'I' | 'L' | 'F' | 'P' | 'S' => { let _ = pickle_line(b, mut at)? },
+            'K' => { let _ = pickle_uint(b, mut at, 1)? },
+            'M' => { let _ = pickle_uint(b, mut at, 2)? },
+            'J' => { let _ = pickle_uint(b, mut at, 4)? },
+            'G' => { let _ = pickle_uint(b, mut at, 8)? },
+            'R' | 'o' | 0x81 | 0x92 => scan.reducers += 1,
+            'N' | 0x88 | 0x89 | ']' | 'a' | 'e' | 'l' | ')' | 't' | 0x85 | 0x86 | 0x87 |
+            '}' | 'd' | 's' | 'u' | 0x8f | 0x90 | 0x91 | '0' | '2' | '(' | '1' |
+            'b' | 'Q' | 0x97 | 0x98 => (),
+            _ => return .None,
+        }
+        scan.prev = WordSpan {}
+        scan.last = WordSpan {}
+    }
+    .None
+}
+
+// Legacy torch.save writes exactly five metadata streams, then storage bytes.
+// Recognize the first stream independently. Its STOP does not make a
+// truncated checkpoint a complete standalone Pickle.
+priv fn torch_legacy_header(b: [u8]) -> Option<u64> {
+    if std.bytes.starts_with(b, b"L119547037146038801333356L\n.") { return .Some(28) }
+    if b.len() < 2 || b[0] != 0x80 || b[1] < 2 || b[1] > 5 { return .None }
+    let framed = b[1] >= 4
+    let pos = if framed { 11u64 } else { 2u64 }
+    if !fits(b, pos, 13) || (framed && (b[2] != 0x95 || std.bytes.load_u64_le(b, 3) != 13)) { return .None }
+    if !std.bytes.starts_with(b[pos..b.len()], b"\x8a\x0a\x6c\xfc\x9c\x46\xf9\x20\x6a\xa8\x50\x19.") { return .None }
+    .Some(pos + 13)
+}
+
+priv fn torch_version(b: [u8], second: u64) -> bool {
+    if second == 28 {
+        return std.bytes.starts_with(b[second..b.len()], b"I1001\n.") || std.bytes.starts_with(b[second..b.len()], b"M\xe9\x03.")
+    }
+    let framed = b[1] >= 4
+    let pos = if framed { 11u64 } else { 2u64 }
+    if !fits(b, second, pos + 4) || b[second] != 0x80 || b[second + 1] != b[1] { return false }
+    if framed && (b[second + 2] != 0x95 || std.bytes.load_u64_le(b, second + 3) != 4) { return false }
+    std.bytes.starts_with(b[second + pos..b.len()], b"M\xe9\x03.")
+}
+
+priv fn inspect_pickle(mut r: Report, raw: [u8], allow_descriptor: bool, legacy: bool = false) {
+    let scan = PickleScan {}
+    let end: u64 = 0
+    let streams: u64 = 0
+    let pending = allow_descriptor
+    while end < raw.len() && streams < 16 {
+        let .Some(next) = pickle_stream(mut scan, raw, end) else {
+            r.error("pickle.incomplete", "Unsupported or truncated pickle metadata, or operation budget reached")
+            break
+        }
+        end = next
+        streams += 1
+        if legacy && streams == 5 { break }
+        if allow_descriptor && std.bytes.starts_with(raw[end..raw.len()], b"PK\x07\x08") {
+            if !fits(raw, end, 16) || std.bytes.load_u32_le(raw, end + 4) != std.hash.crc32(raw[0..end]) ||
+                std.bytes.load_u32_le(raw, end + 8).to_u64() != end ||
+                (std.bytes.load_u32_le(raw, end + 12).to_u64() != end &&
+                    (!fits(raw, end, 24) || std.bytes.load_u64_le(raw, end + 8) != end || std.bytes.load_u64_le(raw, end + 16) != end)) {
+                r.error("pickle.descriptor", "Missing or inconsistent data.pkl ZIP descriptor")
+            }
+            pending = false
+            break
+        }
+    }
+    if streams > 0 {
+        r.note("pickle.serialization", "info", "Pickle metadata only. ${scan.globals} named references and ${scan.reducers} construction opcodes. Do not deserialize untrusted data")
+    }
+    if scan.dangerous > 0 {
+        r.note("pickle.risky_global", "warning", "${scan.dangerous} sensitive references, first module ${scan.first_module}. Review before loading")
+    }
+    if scan.unresolved > 0 {
+        r.note("pickle.unresolved", "warning", "${scan.unresolved} dynamic or non-literal global references could not be resolved statically")
+    }
+    if streams == 0 && r.status != "error" { r.invalid("pickle.empty", "Missing pickle stream") }
+    if streams == 16 && end < raw.len() { r.error("limit.pickle", "Too many concatenated pickle streams") }
+    if pending { r.error("pickle.descriptor", "Could not verify the data.pkl boundary in the ZIP prefix") }
+    if legacy && streams != 5 { r.error("pickle.incomplete", "Expected five PyTorch legacy metadata streams") }
+}
+
+priv fn asset_prefix(kind: Asset) -> u64 {
+    if kind == .Native { PREFIX_START } else if kind == .Npy { NPY_LIMIT } else { TEXT_LIMIT }
+}
+
+// Large torch.save archives normally start with an uncompressed data.pkl.
+// Validate the local record, but do not claim to verify the central directory.
+priv fn inspect_large_checkpoint(mut r: Report, raw: [u8]) {
+    if !fits(raw, 0, 30) || !std.bytes.starts_with(raw, b"PK\x03\x04") {
+        return r.error("pickle.zip_prefix", "Expected a ZIP local record")
+    }
+    let flags = std.bytes.load_u16_le(raw, 6)
+    let name_end = 30 + std.bytes.load_u16_le(raw, 26).to_u64()
+    let data = name_end + std.bytes.load_u16_le(raw, 28).to_u64()
+    if flags & 0xf7f7 != 0 || std.bytes.load_u16_le(raw, 8) != 0 || data >= raw.len() {
+        return r.unsupported("Expected an uncompressed checkpoint record within the prefix")
+    }
+    let name = std.text.from_utf8_slice(raw[30..name_end]) ?? (return r.invalid("pickle.zip_prefix", "Invalid record name"))
+    if !safe_archive_name(name) || (name != "data.pkl" && !name.ends_with("/data.pkl")) {
+        return r.unsupported("First checkpoint record is not data.pkl")
+    }
+    if flags & 8 != 0 {
+        inspect_pickle(mut r, raw[data..raw.len()], true)
+    } else {
+        let n = std.bytes.load_u32_le(raw, 18).to_u64()
+        if !fits(raw, data, n) || std.bytes.load_u32_le(raw, 22).to_u64() != n {
+            return r.error("pickle.zip_prefix", "data.pkl length invalid or outside the prefix")
+        }
+        let metadata = raw[data..data + n]
+        if std.hash.crc32(metadata) != std.bytes.load_u32_le(raw, 14) {
+            return r.invalid("pickle.zip_crc", "data.pkl checksum mismatch")
+        }
+        inspect_pickle(mut r, metadata, false)
+    }
+    r.note("model.zip_prefix", "info", "Only the first ZIP record was inspected. Other members and the central directory were not checked")
+}
+
+priv fn inspect_prefix_asset(mut r: Report, raw: [u8], kind: Asset) {
+    r.scope = if raw.len() == r.size { "full" } else { "prefix" }
+    if r.scope == "full" { r.sha256 = .Some(digest(raw)) }
+    else { r.fingerprint("prefix", raw) }
+    if lfs_pointer(raw) { return r.error("model.lfs_pointer", "Only a Git LFS pointer was available") }
+    if html_response(raw) { return r.error("model.html", "Received an HTML page instead of model data") }
+    let magic = identify(raw)
+    if kind == .Native || magic == .Elf || magic == .Pe || magic == .Universal || magic == .Mach {
+        r.format = if magic == .Unknown { "Native filename" } else { magic.label() }
+        r.note("model.native", "warning", "Native file or executable signature in a model package. Inspect separately before loading")
+    } else if kind == .Npy {
+        r.format = "NumPy NPY"
+        inspect_npy(mut r, raw, r.size)
+    } else if kind == .Keras || kind == .Npz {
+        r.format = if kind == .Keras { "Keras" } else { "NumPy NPZ" }
+        if magic != .Zip { return r.invalid("model.zip", "Expected a ZIP container") }
+        if r.scope != "full" { return r.error("limit.model_zip", "ZIP directory exceeds the prefix") }
+        small_model_zip(mut r, raw, kind)
+    } else if magic == .Zip {
+        r.format = "PyTorch ZIP"
+        if r.scope == "full" { small_model_zip(mut r, raw, kind) }
+        else { inspect_large_checkpoint(mut r, raw) }
+    } else if torch_legacy_header(raw) is .Some(second) {
+        r.format = "PyTorch legacy"
+        if !torch_version(raw, second) {
+            return r.error("pickle.incomplete", "Missing or unsupported PyTorch legacy protocol version")
+        }
+        inspect_pickle(mut r, raw, false, true)
+        r.note("model.legacy_storage", "info", "Only the legacy metadata streams were inspected. Raw tensor storage was not checked")
+    } else {
+        r.format = "Pickle candidate"
+        inspect_pickle(mut r, raw, false)
+        if raw.len() < r.size && r.status != "error" {
+            r.error("pickle.incomplete", "Only a prefix of this non-ZIP checkpoint was available")
+        }
+    }
+}

@@ -1,0 +1,134 @@
+namespace triage
+
+test "model links pin Hub snapshot and encode only relative file names" {
+    let repo = repository("https://HuggingFace.co/o/r/tree/release-1/base%20folder/")?
+    assert repo.manifest == "https://huggingface.co/api/models/o/r/revision/release-1?expand=sha&expand=siblings"
+    let raw = r#"{"sha":"abbaabbaabbaabbaabbaabbaabbaabbaabbaabba","siblings":[{"rfilename":"base folder/a #?b.gguf"},{"rfilename":"base folder/loader.py"},{"rfilename":"other.gguf"},{"rfilename":"README.md"}]}"#
+    let inv = inventory(repo, raw)?
+    assert inv.listed == 4 && inv.items.len() == 2 && inv.files.len() == 4
+    assert inv.items[0].url == "https://huggingface.co/o/r/resolve/abbaabbaabbaabbaabbaabbaabbaabbaabbaabba/base%20folder/a%20%23%3Fb.gguf"
+    assert inv.items[1].kind == .Python
+    let wrong: Option<Inventory> = try inventory(repository("https://huggingface.co/o/r/tree/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")?, raw)
+    assert wrong.is_none()
+}
+
+test "model links reject ambiguous origins paths revisions and tags" {
+    for s in ["https://huggingface.co.test/o/r", "https://huggingface.co/o/r/tree/a/../x",
+        "https://huggingface.co/o//", "https://huggingface.co/o/r/tree/main/%2e%2e",
+        "https://huggingface.co/o/r/tree/main/a%2fb", "https://huggingface.co/../r",
+        "https://huggingface.co/datasets/name", "https://ollama.com/library/name:bad:tag",
+        "https://ollama.com/library/name:..", "https://ollama.com/library/x/tags", "https://ollama.com/"] {
+        assert (try repository(s)).is_err()
+    }
+    for path in ["/x", "../x", "a//b", "a/%2F/x", "a\\b", "x:y", "a/./b", "a\tb", "x/\x00"] {
+        assert !safe_relative(path)
+    }
+}
+
+test "direct Hub weight includes sidecars but not alternate weights" {
+    let raw = r#"{"sha":"abbaabbaabbaabbaabbaabbaabbaabbaabbaabba","siblings":[{"rfilename":"config.json"},{"rfilename":"a/my model.gguf"},{"rfilename":"a/other.gguf"},{"rfilename":"a/chat_template.jinja"},{"rfilename":"b/other.py"},{"rfilename":"chat_templates/tools.jinja"}]}"#
+    for mode in ["blob", "resolve"] {
+        let link = "https://huggingface.co/o/r/$mode/main/a/my%20model.gguf"
+        let repo = repository(link)?
+        assert repo.selected == "a/my model.gguf"
+        let inv = inventory(repo, raw)?
+        assert inv.listed == 6 && inv.items.len() == 4
+        assert inv.items[0].name == "config.json" && inv.items[1].name == "a/my model.gguf"
+        assert inv.items[2].name == "a/chat_template.jinja" && inv.items[3].name == "chat_templates/tools.jinja"
+    }
+    let missing: Option<Inventory> = try inventory(repository("https://huggingface.co/o/r/resolve/main/bad.gguf")?, raw)
+    assert missing.is_none()
+    assert !hub_weight_link("https://huggingface.co/o/r/resolve/main/config.json")
+}
+
+test "manifest validation rejects duplicate keys, lone surrogates and unpinned file lists" {
+    let repo = repository("https://huggingface.co/o/r")?
+    for raw in [r#"{"sha":"main","siblings":[]}"#, r#"{"sha":"abc","siblings":[{"rfilename":"x.gguf"}]}"#,
+        r#"{"sha":"abbaabbaabbaabbaabbaabbaabbaabbaabbaabba","siblings":[{"rfilename":"../a.gguf"}]}"#,
+        r#"{"sha":"abbaabbaabbaabbaabbaabbaabbaabbaabbaabba","siblings":[{"rfilename":"x.gguf"},{"rfilename":"x.gguf"}]}"#,
+        r#"{"sha":"abbaabbaabbaabbaabbaabbaabbaabbaabbaabba","siblings":[{"rfilename":"x.gguf","rfilen\u0061me":"y"}]}"#,
+        r#"{"sha":"abbaabbaabbaabbaabbaabbaabbaabbaabbaabba","siblings":[{"rfilename":"\ud800"}]}"#,
+        r#"{"sha":"abbaabbaabbaabbaabbaabbaabbaabbaabbaabba","siblings":[]}false"#] {
+        let invalid: Option<Inventory> = try inventory(repo, raw)
+        assert invalid.is_none()
+    }
+}
+
+test "Ollama uses fixed registry digests not supplied URLs and verifies complete reads" {
+    let repo = repository("https://ollama.com/library/qwen2.5:0.5b")?
+    assert repo.manifest == "https://registry.ollama.ai/v2/library/qwen2.5/manifests/0.5b"
+    assert repository("https://ollama.com/user/name")?.revision == "latest"
+    let data = r#"{"schemaVersion":2,"layers":[{"mediaType":"application/vnd.ollama.image.model","size":65540,"digest":"sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","urls":["https://invalid.invalid/"]},{"mediaType":"application/vnd.ollama.image.system","size":1,"digest":"sha256:ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb"}]}"#
+    let inv = inventory(repo, data)?
+    assert inv.items.len() == 2 && inv.items[1].kind == .System
+    assert inv.items[0].url == "https://registry.ollama.ai/v2/library/qwen2.5/blobs/sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    let r = Report { path: "small", size: 1, sha256: .Some(digest(b"a")) }
+    check_layer(mut r, inv.items[1])
+    assert r.status == "ok" && r.findings.is_empty()
+    r.sha256 = .Some(digest(b"b"))
+    check_layer(mut r, inv.items[1])
+    assert r.status == "invalid" && r.findings[0].id == "model.layer_digest"
+    let wrong = Report { path: "large", size: 65536 }
+    check_layer(mut wrong, inv.items[0])
+    assert wrong.findings[0].id == "model.layer_size"
+    let partial = Report { path: "large", size: 65540, scope: "header" }
+    check_layer(mut partial, inv.items[0])
+    assert partial.status == "ok" && partial.findings[0].id == "model.layer_partial"
+    let unknown = Report { path: "unknown" }
+    unknown.unsupported("No layer reader")
+    check_layer(mut unknown, inv.items[0])
+    assert unknown.status == "unsupported" && unknown.findings.len() == 1
+    for raw in [r#"{"schemaVersion":2,"layers":[]}"#,
+        r#"{"schemaVersion":2,"layers":[{"mediaType":"application/vnd.ollama.image.model","size":0,"digest":"sha256:../x"}]}"#] {
+        let invalid: Option<Inventory> = try inventory(repo, raw)
+        assert invalid.is_none()
+    }
+}
+
+test "model token is automatically limited to Hugging Face" {
+    let opts = options(["model", "--bearer-env", "HF_TOKEN", "https://ollama.com/library/m"])?
+    for url in ["https://ollama.com/library/m", "https://registry.ollama.ai/v2/library/m",
+        "https://huggingface.co.other/m", "https://another.test/model.gguf"] {
+        let s = remote_source(url, opts)?
+        assert s.bearer_env.is_none() && s.strip_env.is_some()
+    }
+    assert remote_source("https://HuggingFace.co/api/models/a/b", opts)?.bearer_env.is_some()
+    assert (try remote_source("http://huggingface.co/owner/repo", opts)).is_err()
+    assert (try options(["model", "--full", "https://example.test/a"])).is_err()
+    assert (try options(["model", "--codesign", "folder"])).is_err()
+    assert (try options(["model", "--x86", "folder"])).is_err()
+    assert (try options(["model", "--max-model-files", "0", "folder"])).is_err()
+    assert (try options(["model", "--max-model-files", "129", "folder"])).is_err()
+    assert (try options(["range", "--max-model-files", "2", "https://example.test/x"])).is_err()
+}
+
+test "short model URLs resolve to safe canonical Hub IDs" {
+    let link = model_link("https://HF.CO/gpt2")
+    assert link == "https://huggingface.co/gpt2"
+    assert !hub_model_page(model_link("https://hf.co.example/gpt2"))
+    assert hub_model_page(link) && hub_model_page("$link/tree/main")
+    assert hub_model_page("$link/blob/main/model.safetensors")
+    assert !hub_model_page("$link/blob/main/config.json")
+    assert fetch_url("$link/blob/main/config.json") == "$link/resolve/main/config.json"
+    let repo = repository(link)?
+    assert repo.manifest == "https://huggingface.co/api/models/gpt2/revision/main?expand=sha&expand=siblings"
+    let doc = r#"{"id":"openai-community/gpt2","sha":"abbaabbaabbaabbaabbaabbaabbaabbaabbaabba","siblings":[{"rfilename":"m.gguf"}]}"#
+    let inv = inventory(repo, doc)?
+    assert inv.items[0].url.starts_with("https://huggingface.co/openai-community/gpt2/resolve/")
+    let invalid: Option<Inventory> = try inventory(repo, r#"{"id":"..\/repo","sha":"abbaabbaabbaabbaabbaabbaabbaabbaabbaabba","siblings":[]}"#)
+    assert invalid.is_none()
+}
+
+test "a pinned ONNX variant is selectable without an automatic scan of its siblings" {
+    let link = "https://huggingface.co/example/repo"
+    let doc = r#"{"sha":"abbaabbaabbaabbaabbaabbaabbaabbaabbaabba","siblings":[{"rfilename":"onnx/model_q4.onnx"},{"rfilename":"onnx/model.onnx"},{"rfilename":"README.md"}]}"#
+    let root = inventory(repository(link)?, doc)?
+    assert root.items.len() == 2 && root.items[0].name == "onnx/model.onnx" && root.items[1].kind == .Card
+    assert root.outside.len() == 1 && root.outside[0].reason == "variant"
+    let url = root.outside[0].url ?? ""
+    assert url == "$link/resolve/${root.revision}/onnx/model_q4.onnx"
+    let direct = inventory(repository(url)?, doc)?
+    assert direct.items.len() == 2 && direct.items[0].name == "onnx/model_q4.onnx" && direct.items[1].kind == .Card
+    assert direct.outside[0].reason == "selection"
+    assert inventory(repository("$link/tree/main/onnx")?, doc)?.items.len() == 2
+}

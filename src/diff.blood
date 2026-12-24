@@ -1,0 +1,237 @@
+namespace triage
+
+@derive(std.Json)
+priv struct Change {
+    priv kind: str
+    priv subject: str
+    priv before: Option<str> = .None
+    priv after: Option<str> = .None
+    priv level: str = "info"
+}
+
+@derive(std.Json)
+pub struct Diff {
+    priv schema: str = "blood-triage/diff/v1"
+    priv before: str
+    priv after: str
+    priv before_status: str
+    priv after_status: str
+    priv before_scope: str
+    priv after_scope: str
+    priv before_bytes_read: u64
+    priv after_bytes_read: u64
+    priv compared_full_files: bool = false
+    priv before_findings: Vec<Finding>
+    priv after_findings: Vec<Finding>
+    priv before_omitted_findings: u64
+    priv after_omitted_findings: u64
+    priv comparable: bool = true
+    priv content_equal: Option<bool> = .None
+    priv changed: bool = false
+    priv changes: Vec<Change> = []
+    priv omitted_changes: u64 = 0
+}
+
+pub fn Diff.record(mut d: Diff, move c: Change) {
+    if c.before == c.after { return }
+    d.changed = true
+    if d.changes.len() < 4096 { d.changes.push(move c) }
+    else { d.omitted_changes += 1 }
+}
+
+priv fn scalar(mut d: Diff, key: str, target: str, warn: bool, before: str, after: str) {
+    if before == after { return }
+    d.record(Change {
+        kind: key.clone(), subject: target.clone(), before: .Some(before.clone()), after: .Some(after.clone()),
+        level: if warn { "warning" } else { "info" }
+    })
+}
+
+// Sorted, unique vectors keep input-controlled strings out of hash tables.
+priv fn compare_set(mut d: Diff, key: str, target: str, a: Vec<str>, b: Vec<str>) {
+    let i: u64 = 0
+    let j: u64 = 0
+    while i < a.len() || j < b.len() {
+        let cmp = if i == a.len() { Ordering.Greater } else if j == b.len() { Ordering.Less } else { std.text.cmp(a[i], b[j]) }
+        match cmp {
+            .Equal => { i += 1; j += 1 },
+            .Less => {
+                d.record(Change { kind: "$key.removed", subject: target.clone(), before: .Some(a[i].clone()) })
+                i += 1
+            },
+            .Greater => {
+                d.record(Change { kind: "$key.added", subject: target.clone(), after: .Some(b[j].clone()) })
+                j += 1
+            },
+        }
+    }
+}
+
+priv fn section_order(items: Vec<Section>) -> Vec<u64> {
+    let order: Vec<u64> = []
+    for i in 0..items.len() { order.push(i) }
+    order.sort_by { a, b =>
+        let cmp = std.text.cmp(items[a].name, items[b].name)
+        if cmp != .Equal { cmp } else if a < b { Ordering.Less } else if a > b { Ordering.Greater } else { Ordering.Equal }
+    }
+    order
+}
+
+priv fn compare_sections(mut d: Diff, arch: str, a: Vec<Section>, b: Vec<Section>) {
+    let left = section_order(a)
+    let right = section_order(b)
+    let i: u64 = 0
+    let j: u64 = 0
+    let previous = ""
+    let occurrence: u64 = 0
+    while i < left.len() || j < right.len() {
+        let cmp = if i == left.len() { Ordering.Greater }
+            else if j == right.len() { Ordering.Less }
+            else { std.text.cmp(a[left[i]].name, b[right[j]].name) }
+        let name = if cmp == .Greater { b[right[j]].name.clone() } else { a[left[i]].name.clone() }
+        occurrence = if previous == name { occurrence + 1 } else { 1 }
+        previous = name.clone()
+        let label = if occurrence == 1 { "$arch/$name" } else { "$arch/$name#$occurrence" }
+        match cmp {
+            .Less => {
+                d.record(Change { kind: "section.removed", subject: label.clone(), before: .Some(a[left[i]].name.clone()) })
+                i += 1
+            },
+            .Greater => {
+                let sec = b[right[j]]
+                d.record(Change {
+                    kind: "section.added", subject: label.clone(), after: .Some(sec.name.clone()),
+                    level: if sec.permissions.ends_with("wx") { "warning" } else { "info" }
+                })
+                j += 1
+            },
+            .Equal => {
+                let old = a[left[i]]
+                let new = b[right[j]]
+                scalar(mut d, "section.permissions", label, new.permissions.ends_with("wx"), old.permissions, new.permissions)
+                scalar(mut d, "section.size", label, false, "${old.size}", "${new.size}")
+                scalar(mut d, "section.file_size", label, false, "${old.file_size}", "${new.file_size}")
+                if old.entropy != new.entropy {
+                    let rise = new.entropy - old.entropy >= 1.0 && new.file_size >= 4096
+                    scalar(mut d, "section.entropy", label, rise, "${old.entropy}", "${new.entropy}")
+                }
+                i += 1
+                j += 1
+            },
+        }
+    }
+}
+
+priv fn compare_image(mut d: Diff, a: Image, b: Image) {
+    let loss = b.signature == "absent" || b.signature == "adhoc_invalid" || b.signature == "malformed"
+    scalar(mut d, "signature", a.arch, loss, a.signature, b.signature)
+    scalar(mut d, "image.entry", a.arch, false, std.json.encode(a.entry), std.json.encode(b.entry))
+    let flags1 = a.flags.clone()
+    let flags2 = b.flags.clone()
+    flags1.sort()
+    flags2.sort()
+    compare_set(mut d, "flag", a.arch, flags1, flags2)
+    compare_set(mut d, "library", a.arch, a.libraries, b.libraries)
+    if a.x86 is .Some(old) {
+        if b.x86 is .Some(new) {
+            compare_set(mut d, "x86.extension", a.arch, old.extensions, new.extensions)
+            scalar(mut d, "x86.sampled", a.arch, false, "${old.limited}", "${new.limited}")
+        }
+    }
+    compare_sections(mut d, a.arch, a.sections, b.sections)
+    compare_set(mut d, "import", a.arch, a.imports, b.imports)
+}
+
+priv fn compare_images(mut d: Diff, a: Vec<Image>, b: Vec<Image>) {
+    let used: Vec<bool> = []
+    for _ in b { used.push(false) }
+    for old in a {
+        let index = for j in 0..b.len() {
+            if !used[j] && old.arch == b[j].arch { break j }
+        } else { b.len() }
+        if index < b.len() {
+            used[index] = true
+            compare_image(mut d, old, b[index])
+        } else {
+            d.record(Change { kind: "image.removed", subject: "binary", before: .Some(old.arch.clone()) })
+        }
+    }
+    for j in 0..b.len() {
+        if !used[j] { d.record(Change { kind: "image.added", subject: "binary", after: .Some(b[j].arch.clone()) }) }
+    }
+}
+
+priv fn template_digest(m: Model, key: str) -> Option<str> {
+    for t in m.templates { if t.key == key { return .Some(t.sha256.clone()) } }
+    .None
+}
+
+priv fn type_summary(m: Model, name: str) -> Option<str> {
+    for t in m.tensor_types {
+        if t.name == name { return .Some("${t.count} tensors, ${t.bytes} B") }
+    }
+    .None
+}
+
+priv fn compare_models(mut d: Diff, a: Model, b: Model) {
+    let format = if a.version == 0 { "safetensors" } else { "gguf" }
+    scalar(mut d, "gguf.version", "model", false, "${a.version}", "${b.version}")
+    d.record(Change { kind: "gguf.name", subject: "model", before: a.name.clone(), after: b.name.clone() })
+    d.record(Change { kind: "gguf.architecture", subject: "model", before: a.architecture.clone(), after: b.architecture.clone() })
+    scalar(mut d, "$format.tensor_count", "model", false, "${a.tensor_count}", "${b.tensor_count}")
+    scalar(mut d, "gguf.file_type", "model", false, std.json.encode(a.file_type), std.json.encode(b.file_type))
+    for t in a.tensor_types {
+        d.record(Change { kind: "$format.tensor_type", subject: t.name.clone(), before: type_summary(a, t.name), after: type_summary(b, t.name) })
+    }
+    for t in b.tensor_types {
+        if type_summary(a, t.name).is_none() {
+            d.record(Change { kind: "$format.tensor_type", subject: t.name.clone(), after: type_summary(b, t.name) })
+        }
+    }
+    scalar(mut d, "$format.metadata_count", "model", false, "${a.metadata_count}", "${b.metadata_count}")
+    scalar(mut d, "$format.alignment", "model", false, "${a.alignment}", "${b.alignment}")
+    scalar(mut d, "$format.trailing_bytes", "model", b.trailing_bytes > 0, "${a.trailing_bytes}", "${b.trailing_bytes}")
+    d.record(Change { kind: "$format.trailer_sha256", subject: "sample", before: a.trailing_sample_sha256.clone(), after: b.trailing_sample_sha256.clone(), level: "warning" })
+    for t in a.templates {
+        d.record(Change { kind: "gguf.chat_template", subject: t.key.clone(), before: .Some(t.sha256.clone()), after: template_digest(b, t.key), level: "warning" })
+    }
+    for t in b.templates {
+        if template_digest(a, t.key).is_none() {
+            d.record(Change { kind: "gguf.chat_template", subject: t.key.clone(), after: .Some(t.sha256.clone()), level: "warning" })
+        }
+    }
+    scalar(mut d, "$format.tensor_table_sha256", "model", false, a.tensor_table_sha256, b.tensor_table_sha256)
+    scalar(mut d, "$format.metadata_sha256", "model", false, a.metadata_sha256, b.metadata_sha256)
+    scalar(mut d, "$format.header_sha256", "model", false, a.header_sha256, b.header_sha256)
+    if a.header_sha256 != b.header_sha256 || a.trailing_sample_sha256 != b.trailing_sample_sha256 {
+        d.content_equal = .Some(false)
+    }
+}
+
+priv fn compare_reports(a: Report, b: Report) -> Diff {
+    let d = Diff { before: a.path.clone(), after: b.path.clone(), before_status: a.status.clone(), after_status: b.status.clone(),
+        before_scope: a.scope.clone(), after_scope: b.scope.clone(),
+        before_bytes_read: a.bytes_read, after_bytes_read: b.bytes_read,
+        before_findings: a.findings.clone(), after_findings: b.findings.clone(),
+        before_omitted_findings: a.omitted_findings, after_omitted_findings: b.omitted_findings }
+    if a.exit_code(3) == 2 || b.exit_code(3) == 2 {
+        d.comparable = false
+        return d
+    }
+    if a.status == "invalid" || b.status == "invalid" { d.comparable = false }
+    scalar(mut d, "status", "file", b.status != "ok", a.status, b.status)
+    scalar(mut d, "format", "file", true, a.format, b.format)
+    scalar(mut d, "size", "file", false, "${a.size}", "${b.size}")
+    if a.sha256.is_some() && b.sha256.is_some() {
+        d.compared_full_files = true
+        d.content_equal = .Some(a.sha256 == b.sha256)
+        d.record(Change { kind: "sha256", subject: "file", before: a.sha256.clone(), after: b.sha256.clone() })
+        d.record(Change { kind: "merkle_sha256", subject: "file", before: a.merkle_sha256.clone(), after: b.merkle_sha256.clone() })
+    } else if a.size != b.size { d.content_equal = .Some(false) }
+    d.record(Change { kind: "codesign", subject: "file", before: a.codesign.clone(), after: b.codesign.clone(), level: "warning" })
+    if a.model is .Some(old) {
+        if b.model is .Some(new) && a.format == b.format { compare_models(mut d, old, new) }
+    }
+    if d.comparable || (!a.images.is_empty() && !b.images.is_empty()) { compare_images(mut d, a.images, b.images) }
+    d
+}

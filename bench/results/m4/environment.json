@@ -1,0 +1,1125 @@
+{
+  "platform": "Darwin",
+  "arch": "arm64",
+  "os": "26.6.2",
+  "cpu": "Apple M4",
+  "memory": 17179869184,
+  "power": "Now drawing from 'AC Power'",
+  "runner": "3.14.5",
+  "commit": "9c38152dff469e4a368dcf573c39ce521e2deead",
+  "source_tree": "7990f4c45f077f588ebf2050cc7867507b8d3cdd",
+  "blood": "blood 0.0.19 (#54f5e63e, store vintage #c0ae8ad1)",
+  "scanner": "blood-triage 0.1.0",
+  "compiler": "Apple clang version 17.0.0 (clang-1700.0.13.3)",
+  "rustc": "rustc 1.100.1 (20ddd0171 2026-11-25)",
+  "llvm": "Homebrew LLVM version 22.1.8",
+  "openssl": "OpenSSL 3.6.3 9 Jun 2026 (Library: OpenSSL 3.6.3 9 Jun 2026)",
+  "curl": "curl 8.7.1 (x86_64-apple-darwin25.0) libcurl/8.7.1 (SecureTransport) LibreSSL/3.3.6 zlib/1.2.12 nghttp2/1.68.1",
+  "ggml": "0.22.0",
+  "lief": "1.0.0-d05b3499b",
+  "libraries": {
+    "gguf": "0.19.0",
+    "numpy": "2.5.5",
+    "lief": "1.0.0",
+    "nlohmann_json": "3.12.0"
+  },
+  "artifacts": {
+    "blood-triage": "859a32cc54e210f75216fd606ad3b4870651530ebe0a08d2db37957a73e27b5b",
+    "lief-cc": "fd4da3bebca7c8d1a9986176b08acef344baa21ebab5dff178abea830f7b97a1",
+    "object-scan": "2faa24f07dc2857827d9a17ee9c61abe17e20a5fd1b391fa4addafd99a4302a0",
+    "ggml-cc": "4d0bc929ec7c78fdd2e389f959556b39b50498a50cf51ef6830d5b314ea26d31",
+    "gguf-parser": "02246677f17eeee89397c59bd589ad0a91e09503c847f12493719aba16f2accb",
+    "capa": "203ecddf9215b039f1d11150f6cb75c48a9967aab1e8d71f1b4dea95cb6db78e"
+  },
+  "bench_sha256": {
+    "bench/build.sh": "481ddd96b3e2085742cb733eb7bdec9ddba7906965c71728e1a7b0aba59b2049",
+    "bench/bytes.hpp": "01d291a17c708ef44ddacdb634c2f55c7c4e25c5301271ab795100270a30e8c9",
+    "bench/entropy.cpp": "5b094fb7a03cb4bb30d40142b68766aa352d133ed18fd0097f245c007f76533b",
+    "bench/fetch.py": "c71dbec048843387761795e9515fcf1ee41fcaaad14df131a20523318fe24272",
+    "bench/ggml_cli.cpp": "ad262891c6d860313f3ff6e141ff18b190bd8ca2596d0246d1e09f7c1b8af172",
+    "bench/lief_cli.cpp": "6a3d649a937925f476994ddd5e8102d9fb78a494377e959395804e86087797bb",
+    "bench/lief_cli.py": "98fc3773c4b08410a3cac0672a8b6750999bad553d30d556a218b7387f4188aa",
+    "bench/loopback.py": "495fabb707695ab16fd8cdee63ca887b239feed7af54ac07f43fd00739c67b14",
+    "bench/object/Cargo.lock": "5d730bf626b3283f34c8935a9e4c266774e5fc10c5c72410a7ae7bb65b4f1501",
+    "bench/object/Cargo.toml": "cd61eaa41c4891da345bc9816bc3a17cf7fe5eb9ae8ef4576ecd96e1142ff01f",
+    "bench/prepare.py": "a37c41a9ce92214ca0c45153e42b3e5f8b79d2bd1d62002df6a5ba2200dac452",
+    "bench/requirements-audit.txt": "82a26460bbdddf65e5f7885796c1e2dd62f5bccf21143fdc7dfc677997e5eaef",
+    "bench/requirements.txt": "8882288e7ee86dbef25681221d93e1471de0f86d64f954ec4a8021d4d5d65379",
+    "bench/run.py": "2a9ddb98a580c70695b6058c23e0df1d2252e6c9532c35e6eaa08b29f6e154ba",
+    "bench/suite.py": "846dc10c14079580ab45fe8b46db02f83d36b190f050a6795961c1af05fa23f9",
+    "bench/verify.py": "7cf5852ae66ee02dd6417ae1cf001488b4426aa8e3cb91bca18596b3e4a70a57"
+  },
+  "commands": {
+    "elf-ls": {
+      "bt": [
+        "build/blood-triage",
+        "--ndjson",
+        ".local/bench/data/elf/ls"
+      ],
+      "lief-cc": [
+        ".local/bench/bin/lief-cc",
+        ".local/bench/data/elf/ls"
+      ],
+      "object": [
+        ".local/bench/cargo/release/object-scan",
+        ".local/bench/data/elf/ls"
+      ],
+      "lief-py": [
+        ".local/bench/venv/bin/python",
+        "bench/lief_cli.py",
+        ".local/bench/data/elf/ls"
+      ],
+      "lief-warm": [
+        ".local/bench/venv/bin/python",
+        "bench/lief_cli.py",
+        "--worker",
+        "stdin",
+        ".local/bench/data/elf/ls"
+      ]
+    },
+    "win-python": {
+      "bt": [
+        "build/blood-triage",
+        "--ndjson",
+        ".local/bench/data/pe/python.exe"
+      ],
+      "lief-cc": [
+        ".local/bench/bin/lief-cc",
+        ".local/bench/data/pe/python.exe"
+      ],
+      "object": [
+        ".local/bench/cargo/release/object-scan",
+        ".local/bench/data/pe/python.exe"
+      ],
+      "lief-py": [
+        ".local/bench/venv/bin/python",
+        "bench/lief_cli.py",
+        ".local/bench/data/pe/python.exe"
+      ],
+      "lief-warm": [
+        ".local/bench/venv/bin/python",
+        "bench/lief_cli.py",
+        "--worker",
+        "stdin",
+        ".local/bench/data/pe/python.exe"
+      ]
+    },
+    "mac-ls": {
+      "bt": [
+        "build/blood-triage",
+        "--ndjson",
+        ".local/bench/data/mach/ls"
+      ],
+      "lief-cc": [
+        ".local/bench/bin/lief-cc",
+        ".local/bench/data/mach/ls"
+      ],
+      "object": [
+        ".local/bench/cargo/release/object-scan",
+        ".local/bench/data/mach/ls"
+      ],
+      "lief-py": [
+        ".local/bench/venv/bin/python",
+        "bench/lief_cli.py",
+        ".local/bench/data/mach/ls"
+      ],
+      "lief-warm": [
+        ".local/bench/venv/bin/python",
+        "bench/lief_cli.py",
+        "--worker",
+        "stdin",
+        ".local/bench/data/mach/ls"
+      ]
+    },
+    "elf-rg": {
+      "bt": [
+        "build/blood-triage",
+        "--ndjson",
+        ".local/bench/data/releases/elf-15.1.0"
+      ],
+      "lief-cc": [
+        ".local/bench/bin/lief-cc",
+        ".local/bench/data/releases/elf-15.1.0"
+      ],
+      "object": [
+        ".local/bench/cargo/release/object-scan",
+        ".local/bench/data/releases/elf-15.1.0"
+      ],
+      "lief-py": [
+        ".local/bench/venv/bin/python",
+        "bench/lief_cli.py",
+        ".local/bench/data/releases/elf-15.1.0"
+      ],
+      "lief-warm": [
+        ".local/bench/venv/bin/python",
+        "bench/lief_cli.py",
+        "--worker",
+        "stdin",
+        ".local/bench/data/releases/elf-15.1.0"
+      ]
+    },
+    "win-rg": {
+      "bt": [
+        "build/blood-triage",
+        "--ndjson",
+        ".local/bench/data/releases/pe-15.1.0.exe"
+      ],
+      "lief-cc": [
+        ".local/bench/bin/lief-cc",
+        ".local/bench/data/releases/pe-15.1.0.exe"
+      ],
+      "object": [
+        ".local/bench/cargo/release/object-scan",
+        ".local/bench/data/releases/pe-15.1.0.exe"
+      ],
+      "lief-py": [
+        ".local/bench/venv/bin/python",
+        "bench/lief_cli.py",
+        ".local/bench/data/releases/pe-15.1.0.exe"
+      ],
+      "lief-warm": [
+        ".local/bench/venv/bin/python",
+        "bench/lief_cli.py",
+        "--worker",
+        "stdin",
+        ".local/bench/data/releases/pe-15.1.0.exe"
+      ]
+    },
+    "mac-rg": {
+      "bt": [
+        "build/blood-triage",
+        "--ndjson",
+        ".local/bench/data/releases/mach-15.1.0"
+      ],
+      "lief-cc": [
+        ".local/bench/bin/lief-cc",
+        ".local/bench/data/releases/mach-15.1.0"
+      ],
+      "object": [
+        ".local/bench/cargo/release/object-scan",
+        ".local/bench/data/releases/mach-15.1.0"
+      ],
+      "lief-py": [
+        ".local/bench/venv/bin/python",
+        "bench/lief_cli.py",
+        ".local/bench/data/releases/mach-15.1.0"
+      ],
+      "lief-warm": [
+        ".local/bench/venv/bin/python",
+        "bench/lief_cli.py",
+        "--worker",
+        "stdin",
+        ".local/bench/data/releases/mach-15.1.0"
+      ]
+    },
+    "elf": {
+      "bt": [
+        "build/blood-triage",
+        "--ndjson",
+        ".local/bench/data/elf"
+      ],
+      "lief-cc": [
+        ".local/bench/bin/lief-cc",
+        ".local/bench/data/elf"
+      ],
+      "object": [
+        ".local/bench/cargo/release/object-scan",
+        ".local/bench/data/elf"
+      ],
+      "lief-py": [
+        ".local/bench/venv/bin/python",
+        "bench/lief_cli.py",
+        ".local/bench/data/elf"
+      ],
+      "lief-warm": [
+        ".local/bench/venv/bin/python",
+        "bench/lief_cli.py",
+        "--worker",
+        "stdin",
+        ".local/bench/data/elf"
+      ]
+    },
+    "pe": {
+      "bt": [
+        "build/blood-triage",
+        "--ndjson",
+        ".local/bench/data/pe"
+      ],
+      "lief-cc": [
+        ".local/bench/bin/lief-cc",
+        ".local/bench/data/pe"
+      ],
+      "object": [
+        ".local/bench/cargo/release/object-scan",
+        ".local/bench/data/pe"
+      ],
+      "lief-py": [
+        ".local/bench/venv/bin/python",
+        "bench/lief_cli.py",
+        ".local/bench/data/pe"
+      ],
+      "lief-warm": [
+        ".local/bench/venv/bin/python",
+        "bench/lief_cli.py",
+        "--worker",
+        "stdin",
+        ".local/bench/data/pe"
+      ]
+    },
+    "mach": {
+      "bt": [
+        "build/blood-triage",
+        "--ndjson",
+        ".local/bench/data/mach"
+      ],
+      "lief-cc": [
+        ".local/bench/bin/lief-cc",
+        ".local/bench/data/mach"
+      ],
+      "object": [
+        ".local/bench/cargo/release/object-scan",
+        ".local/bench/data/mach"
+      ],
+      "lief-py": [
+        ".local/bench/venv/bin/python",
+        "bench/lief_cli.py",
+        ".local/bench/data/mach"
+      ],
+      "lief-warm": [
+        ".local/bench/venv/bin/python",
+        "bench/lief_cli.py",
+        "--worker",
+        "stdin",
+        ".local/bench/data/mach"
+      ]
+    },
+    "mixed": {
+      "bt": [
+        "build/blood-triage",
+        "--ndjson",
+        ".local/bench/data/elf",
+        ".local/bench/data/mach",
+        ".local/bench/data/pe"
+      ],
+      "lief-cc": [
+        ".local/bench/bin/lief-cc",
+        ".local/bench/data/elf",
+        ".local/bench/data/mach",
+        ".local/bench/data/pe"
+      ],
+      "object": [
+        ".local/bench/cargo/release/object-scan",
+        ".local/bench/data/elf",
+        ".local/bench/data/mach",
+        ".local/bench/data/pe"
+      ],
+      "lief-py": [
+        ".local/bench/venv/bin/python",
+        "bench/lief_cli.py",
+        ".local/bench/data/elf",
+        ".local/bench/data/mach",
+        ".local/bench/data/pe"
+      ],
+      "lief-warm": [
+        ".local/bench/venv/bin/python",
+        "bench/lief_cli.py",
+        "--worker",
+        "stdin",
+        ".local/bench/data/elf",
+        ".local/bench/data/mach",
+        ".local/bench/data/pe"
+      ]
+    },
+    "releases": {
+      "bt": [
+        "build/blood-triage",
+        "--ndjson",
+        ".local/bench/data/releases"
+      ],
+      "lief-cc": [
+        ".local/bench/bin/lief-cc",
+        ".local/bench/data/releases"
+      ],
+      "object": [
+        ".local/bench/cargo/release/object-scan",
+        ".local/bench/data/releases"
+      ],
+      "lief-py": [
+        ".local/bench/venv/bin/python",
+        "bench/lief_cli.py",
+        ".local/bench/data/releases"
+      ],
+      "lief-warm": [
+        ".local/bench/venv/bin/python",
+        "bench/lief_cli.py",
+        "--worker",
+        "stdin",
+        ".local/bench/data/releases"
+      ]
+    },
+    "zip": {
+      "bt": [
+        "build/blood-triage",
+        "--ndjson",
+        ".local/bench/data/mixed.zip"
+      ],
+      "lief-py": [
+        ".local/bench/venv/bin/python",
+        "bench/lief_cli.py",
+        ".local/bench/data/mixed.zip"
+      ],
+      "lief-warm": [
+        ".local/bench/venv/bin/python",
+        "bench/lief_cli.py",
+        "--worker",
+        "stdin",
+        ".local/bench/data/mixed.zip"
+      ]
+    },
+    "tar": {
+      "bt": [
+        "build/blood-triage",
+        "--ndjson",
+        ".local/bench/data/mixed.tar"
+      ],
+      "lief-py": [
+        ".local/bench/venv/bin/python",
+        "bench/lief_cli.py",
+        ".local/bench/data/mixed.tar"
+      ],
+      "lief-warm": [
+        ".local/bench/venv/bin/python",
+        "bench/lief_cli.py",
+        "--worker",
+        "stdin",
+        ".local/bench/data/mixed.tar"
+      ]
+    },
+    "diff-pe": {
+      "bt": [
+        "build/blood-triage",
+        "diff",
+        "--json",
+        ".local/bench/data/releases/pe-14.1.1.exe",
+        ".local/bench/data/releases/pe-15.1.0.exe"
+      ],
+      "lief-cc": [
+        ".local/bench/bin/lief-cc",
+        "--diff",
+        ".local/bench/data/releases/pe-14.1.1.exe",
+        ".local/bench/data/releases/pe-15.1.0.exe"
+      ]
+    },
+    "diff-gguf": {
+      "bt": [
+        "build/blood-triage",
+        "diff",
+        "--json",
+        ".local/bench/data/stories15M-q4_0.gguf",
+        ".local/bench/data/stories15M-q8_0.gguf"
+      ],
+      "ggml": [
+        ".local/bench/bin/ggml-cc",
+        "--diff",
+        ".local/bench/data/stories15M-q4_0.gguf",
+        ".local/bench/data/stories15M-q8_0.gguf"
+      ]
+    },
+    "stories": {
+      "bt": [
+        "build/blood-triage",
+        "--ndjson",
+        ".local/bench/data/stories15M-q4_0.gguf"
+      ],
+      "ggml": [
+        ".local/bench/bin/ggml-cc",
+        ".local/bench/data/stories15M-q4_0.gguf"
+      ],
+      "go": [
+        ".local/bench/bin/gguf-parser",
+        "--skip-cache",
+        "--skip-proxy",
+        "--raw",
+        "--json-pretty=false",
+        "--path",
+        ".local/bench/data/stories15M-q4_0.gguf"
+      ],
+      "gguf-dump": [
+        ".local/bench/venv/bin/gguf-dump",
+        "--json",
+        ".local/bench/data/stories15M-q4_0.gguf"
+      ]
+    },
+    "qwen": {
+      "bt": [
+        "build/blood-triage",
+        "--ndjson",
+        ".local/bench/data/qwen2.5-0.5b-instruct-q4_k_m.gguf"
+      ],
+      "ggml": [
+        ".local/bench/bin/ggml-cc",
+        ".local/bench/data/qwen2.5-0.5b-instruct-q4_k_m.gguf"
+      ],
+      "go": [
+        ".local/bench/bin/gguf-parser",
+        "--skip-cache",
+        "--skip-proxy",
+        "--raw",
+        "--json-pretty=false",
+        "--path",
+        ".local/bench/data/qwen2.5-0.5b-instruct-q4_k_m.gguf"
+      ],
+      "gguf-dump": [
+        ".local/bench/venv/bin/gguf-dump",
+        "--json",
+        ".local/bench/data/qwen2.5-0.5b-instruct-q4_k_m.gguf"
+      ]
+    },
+    "hash": {
+      "bt": [
+        "build/blood-triage",
+        "--full",
+        "--json",
+        ".local/bench/data/qwen2.5-0.5b-instruct-q4_k_m.gguf"
+      ],
+      "openssl": [
+        "/opt/homebrew/opt/openssl@3/bin/openssl",
+        "dgst",
+        "-sha256",
+        ".local/bench/data/qwen2.5-0.5b-instruct-q4_k_m.gguf"
+      ]
+    },
+    "start": {
+      "bt": [
+        "build/blood-triage",
+        "--version"
+      ],
+      "py-start": [
+        ".local/bench/venv/bin/python",
+        "-c",
+        "pass"
+      ],
+      "py-import": [
+        ".local/bench/venv/bin/python",
+        "-c",
+        "import lief"
+      ]
+    },
+    "other-pe": {
+      "bt": [
+        "build/blood-triage",
+        "--ndjson",
+        ".local/bench/data/pe/python.exe"
+      ],
+      "llvm": [
+        "/opt/homebrew/opt/llvm@22/bin/llvm-readobj",
+        "--file-header",
+        "--sections",
+        "--coff-imports",
+        ".local/bench/data/pe/python.exe"
+      ],
+      "capa": [
+        ".local/bench/bin/capa",
+        "-j",
+        ".local/bench/data/pe/python.exe"
+      ]
+    },
+    "audit-small": {
+      "bt": [
+        "build/blood-triage",
+        "--ndjson",
+        ".local/bench/data/stories15M-q4_0.gguf"
+      ],
+      "modelaudit": [
+        ".local/bench/audit/bin/modelaudit",
+        "scan",
+        "--no-cache",
+        "--format",
+        "json",
+        ".local/bench/data/stories15M-q4_0.gguf"
+      ]
+    },
+    "audit-qwen": {
+      "bt": [
+        "build/blood-triage",
+        "--ndjson",
+        ".local/bench/data/qwen2.5-0.5b-instruct-q4_k_m.gguf"
+      ],
+      "modelaudit": [
+        ".local/bench/audit/bin/modelaudit",
+        "scan",
+        "--no-cache",
+        "--format",
+        "json",
+        ".local/bench/data/qwen2.5-0.5b-instruct-q4_k_m.gguf"
+      ]
+    },
+    "stories-local": {
+      "bt": [
+        "build/blood-triage",
+        "range",
+        "--json",
+        "http://127.0.0.1:PORT/model.gguf"
+      ],
+      "go": [
+        ".local/bench/bin/gguf-parser",
+        "--skip-cache",
+        "--skip-proxy",
+        "--raw",
+        "--json-pretty=false",
+        "--url",
+        "http://127.0.0.1:PORT/model.gguf"
+      ]
+    },
+    "stories-delay": {
+      "bt": [
+        "build/blood-triage",
+        "range",
+        "--json",
+        "http://127.0.0.1:PORT/model.gguf"
+      ],
+      "go": [
+        ".local/bench/bin/gguf-parser",
+        "--skip-cache",
+        "--skip-proxy",
+        "--raw",
+        "--json-pretty=false",
+        "--url",
+        "http://127.0.0.1:PORT/model.gguf"
+      ]
+    },
+    "stories-paced": {
+      "bt": [
+        "build/blood-triage",
+        "range",
+        "--json",
+        "http://127.0.0.1:PORT/model.gguf"
+      ],
+      "go": [
+        ".local/bench/bin/gguf-parser",
+        "--skip-cache",
+        "--skip-proxy",
+        "--raw",
+        "--json-pretty=false",
+        "--url",
+        "http://127.0.0.1:PORT/model.gguf"
+      ]
+    },
+    "qwen-local": {
+      "bt": [
+        "build/blood-triage",
+        "range",
+        "--json",
+        "http://127.0.0.1:PORT/model.gguf"
+      ],
+      "go": [
+        ".local/bench/bin/gguf-parser",
+        "--skip-cache",
+        "--skip-proxy",
+        "--raw",
+        "--json-pretty=false",
+        "--url",
+        "http://127.0.0.1:PORT/model.gguf"
+      ]
+    },
+    "qwen-delay": {
+      "bt": [
+        "build/blood-triage",
+        "range",
+        "--json",
+        "http://127.0.0.1:PORT/model.gguf"
+      ],
+      "go": [
+        ".local/bench/bin/gguf-parser",
+        "--skip-cache",
+        "--skip-proxy",
+        "--raw",
+        "--json-pretty=false",
+        "--url",
+        "http://127.0.0.1:PORT/model.gguf"
+      ]
+    },
+    "qwen-paced": {
+      "bt": [
+        "build/blood-triage",
+        "range",
+        "--json",
+        "http://127.0.0.1:PORT/model.gguf"
+      ],
+      "go": [
+        ".local/bench/bin/gguf-parser",
+        "--skip-cache",
+        "--skip-proxy",
+        "--raw",
+        "--json-pretty=false",
+        "--url",
+        "http://127.0.0.1:PORT/model.gguf"
+      ]
+    }
+  },
+  "cases": {
+    "elf-ls": {
+      "domain": "single",
+      "repeats_per_series": 15,
+      "paths": [
+        "elf/ls"
+      ],
+      "methods": [
+        "bt",
+        "lief-cc",
+        "object",
+        "lief-py",
+        "lief-warm"
+      ],
+      "input_bytes": 158632,
+      "input_files": 1,
+      "delay_ms": 0,
+      "limit_mib_s": 0
+    },
+    "win-python": {
+      "domain": "single",
+      "repeats_per_series": 15,
+      "paths": [
+        "pe/python.exe"
+      ],
+      "methods": [
+        "bt",
+        "lief-cc",
+        "object",
+        "lief-py",
+        "lief-warm"
+      ],
+      "input_bytes": 106328,
+      "input_files": 1,
+      "delay_ms": 0,
+      "limit_mib_s": 0
+    },
+    "mac-ls": {
+      "domain": "single",
+      "repeats_per_series": 15,
+      "paths": [
+        "mach/ls"
+      ],
+      "methods": [
+        "bt",
+        "lief-cc",
+        "object",
+        "lief-py",
+        "lief-warm"
+      ],
+      "input_bytes": 154208,
+      "input_files": 1,
+      "delay_ms": 0,
+      "limit_mib_s": 0
+    },
+    "elf-rg": {
+      "domain": "single",
+      "repeats_per_series": 15,
+      "paths": [
+        "releases/elf-15.1.0"
+      ],
+      "methods": [
+        "bt",
+        "lief-cc",
+        "object",
+        "lief-py",
+        "lief-warm"
+      ],
+      "input_bytes": 5445512,
+      "input_files": 1,
+      "delay_ms": 0,
+      "limit_mib_s": 0
+    },
+    "win-rg": {
+      "domain": "single",
+      "repeats_per_series": 15,
+      "paths": [
+        "releases/pe-15.1.0.exe"
+      ],
+      "methods": [
+        "bt",
+        "lief-cc",
+        "object",
+        "lief-py",
+        "lief-warm"
+      ],
+      "input_bytes": 4266496,
+      "input_files": 1,
+      "delay_ms": 0,
+      "limit_mib_s": 0
+    },
+    "mac-rg": {
+      "domain": "single",
+      "repeats_per_series": 15,
+      "paths": [
+        "releases/mach-15.1.0"
+      ],
+      "methods": [
+        "bt",
+        "lief-cc",
+        "object",
+        "lief-py",
+        "lief-warm"
+      ],
+      "input_bytes": 4048816,
+      "input_files": 1,
+      "delay_ms": 0,
+      "limit_mib_s": 0
+    },
+    "elf": {
+      "domain": "batch",
+      "repeats_per_series": 15,
+      "paths": [
+        "elf"
+      ],
+      "methods": [
+        "bt",
+        "lief-cc",
+        "object",
+        "lief-py",
+        "lief-warm"
+      ],
+      "input_bytes": 6791760,
+      "input_files": 104,
+      "delay_ms": 0,
+      "limit_mib_s": 0
+    },
+    "pe": {
+      "domain": "batch",
+      "repeats_per_series": 15,
+      "paths": [
+        "pe"
+      ],
+      "methods": [
+        "bt",
+        "lief-cc",
+        "object",
+        "lief-py",
+        "lief-warm"
+      ],
+      "input_bytes": 18127056,
+      "input_files": 32,
+      "delay_ms": 0,
+      "limit_mib_s": 0
+    },
+    "mach": {
+      "domain": "batch",
+      "repeats_per_series": 15,
+      "paths": [
+        "mach"
+      ],
+      "methods": [
+        "bt",
+        "lief-cc",
+        "object",
+        "lief-py",
+        "lief-warm"
+      ],
+      "input_bytes": 11750912,
+      "input_files": 37,
+      "delay_ms": 0,
+      "limit_mib_s": 0
+    },
+    "mixed": {
+      "domain": "batch",
+      "repeats_per_series": 15,
+      "paths": [
+        "elf",
+        "mach",
+        "pe"
+      ],
+      "methods": [
+        "bt",
+        "lief-cc",
+        "object",
+        "lief-py",
+        "lief-warm"
+      ],
+      "input_bytes": 36669728,
+      "input_files": 173,
+      "delay_ms": 0,
+      "limit_mib_s": 0
+    },
+    "releases": {
+      "domain": "batch",
+      "repeats_per_series": 15,
+      "paths": [
+        "releases"
+      ],
+      "methods": [
+        "bt",
+        "lief-cc",
+        "object",
+        "lief-py",
+        "lief-warm"
+      ],
+      "input_bytes": 30141768,
+      "input_files": 6,
+      "delay_ms": 0,
+      "limit_mib_s": 0
+    },
+    "zip": {
+      "domain": "archive",
+      "repeats_per_series": 10,
+      "paths": [
+        "mixed.zip"
+      ],
+      "methods": [
+        "bt",
+        "lief-py",
+        "lief-warm"
+      ],
+      "input_bytes": 14670881,
+      "input_files": 1,
+      "delay_ms": 0,
+      "limit_mib_s": 0
+    },
+    "tar": {
+      "domain": "archive",
+      "repeats_per_series": 10,
+      "paths": [
+        "mixed.tar"
+      ],
+      "methods": [
+        "bt",
+        "lief-py",
+        "lief-warm"
+      ],
+      "input_bytes": 36792320,
+      "input_files": 1,
+      "delay_ms": 0,
+      "limit_mib_s": 0
+    },
+    "diff-pe": {
+      "domain": "diff",
+      "repeats_per_series": 15,
+      "paths": [
+        "releases/pe-14.1.1.exe",
+        "releases/pe-15.1.0.exe"
+      ],
+      "methods": [
+        "bt",
+        "lief-cc"
+      ],
+      "input_bytes": 9674240,
+      "input_files": 2,
+      "delay_ms": 0,
+      "limit_mib_s": 0
+    },
+    "diff-gguf": {
+      "domain": "diff",
+      "repeats_per_series": 15,
+      "paths": [
+        "stories15M-q4_0.gguf",
+        "stories15M-q8_0.gguf"
+      ],
+      "methods": [
+        "bt",
+        "ggml"
+      ],
+      "input_bytes": 45748672,
+      "input_files": 2,
+      "delay_ms": 0,
+      "limit_mib_s": 0
+    },
+    "stories": {
+      "domain": "model",
+      "repeats_per_series": 10,
+      "paths": [
+        "stories15M-q4_0.gguf"
+      ],
+      "methods": [
+        "bt",
+        "ggml",
+        "go",
+        "gguf-dump"
+      ],
+      "input_bytes": 19077344,
+      "input_files": 1,
+      "delay_ms": 0,
+      "limit_mib_s": 0
+    },
+    "qwen": {
+      "domain": "model",
+      "repeats_per_series": 8,
+      "paths": [
+        "qwen2.5-0.5b-instruct-q4_k_m.gguf"
+      ],
+      "methods": [
+        "bt",
+        "ggml",
+        "go",
+        "gguf-dump"
+      ],
+      "input_bytes": 491400032,
+      "input_files": 1,
+      "delay_ms": 0,
+      "limit_mib_s": 0
+    },
+    "hash": {
+      "domain": "full",
+      "repeats_per_series": 8,
+      "paths": [
+        "qwen2.5-0.5b-instruct-q4_k_m.gguf"
+      ],
+      "methods": [
+        "bt",
+        "openssl"
+      ],
+      "input_bytes": 491400032,
+      "input_files": 1,
+      "delay_ms": 0,
+      "limit_mib_s": 0
+    },
+    "start": {
+      "domain": "start",
+      "repeats_per_series": 15,
+      "paths": [],
+      "methods": [
+        "bt",
+        "py-start",
+        "py-import"
+      ],
+      "input_bytes": 0,
+      "input_files": 0,
+      "delay_ms": 0,
+      "limit_mib_s": 0
+    },
+    "other-pe": {
+      "domain": "context",
+      "repeats_per_series": 5,
+      "paths": [
+        "pe/python.exe"
+      ],
+      "methods": [
+        "bt",
+        "llvm",
+        "capa"
+      ],
+      "input_bytes": 106328,
+      "input_files": 1,
+      "delay_ms": 0,
+      "limit_mib_s": 0
+    },
+    "audit-small": {
+      "domain": "context",
+      "repeats_per_series": 5,
+      "paths": [
+        "stories15M-q4_0.gguf"
+      ],
+      "methods": [
+        "bt",
+        "modelaudit"
+      ],
+      "input_bytes": 19077344,
+      "input_files": 1,
+      "delay_ms": 0,
+      "limit_mib_s": 0
+    },
+    "audit-qwen": {
+      "domain": "context",
+      "repeats_per_series": 5,
+      "paths": [
+        "qwen2.5-0.5b-instruct-q4_k_m.gguf"
+      ],
+      "methods": [
+        "bt",
+        "modelaudit"
+      ],
+      "input_bytes": 491400032,
+      "input_files": 1,
+      "delay_ms": 0,
+      "limit_mib_s": 0
+    },
+    "stories-local": {
+      "domain": "range",
+      "repeats_per_series": 8,
+      "paths": [
+        "stories15M-q4_0.gguf"
+      ],
+      "methods": [
+        "bt",
+        "go"
+      ],
+      "input_bytes": 19077344,
+      "input_files": 1,
+      "delay_ms": 0,
+      "limit_mib_s": 0
+    },
+    "stories-delay": {
+      "domain": "range",
+      "repeats_per_series": 8,
+      "paths": [
+        "stories15M-q4_0.gguf"
+      ],
+      "methods": [
+        "bt",
+        "go"
+      ],
+      "input_bytes": 19077344,
+      "input_files": 1,
+      "delay_ms": 30,
+      "limit_mib_s": 0
+    },
+    "stories-paced": {
+      "domain": "range",
+      "repeats_per_series": 8,
+      "paths": [
+        "stories15M-q4_0.gguf"
+      ],
+      "methods": [
+        "bt",
+        "go"
+      ],
+      "input_bytes": 19077344,
+      "input_files": 1,
+      "delay_ms": 30,
+      "limit_mib_s": 20
+    },
+    "qwen-local": {
+      "domain": "range",
+      "repeats_per_series": 8,
+      "paths": [
+        "qwen2.5-0.5b-instruct-q4_k_m.gguf"
+      ],
+      "methods": [
+        "bt",
+        "go"
+      ],
+      "input_bytes": 491400032,
+      "input_files": 1,
+      "delay_ms": 0,
+      "limit_mib_s": 0
+    },
+    "qwen-delay": {
+      "domain": "range",
+      "repeats_per_series": 8,
+      "paths": [
+        "qwen2.5-0.5b-instruct-q4_k_m.gguf"
+      ],
+      "methods": [
+        "bt",
+        "go"
+      ],
+      "input_bytes": 491400032,
+      "input_files": 1,
+      "delay_ms": 30,
+      "limit_mib_s": 0
+    },
+    "qwen-paced": {
+      "domain": "range",
+      "repeats_per_series": 8,
+      "paths": [
+        "qwen2.5-0.5b-instruct-q4_k_m.gguf"
+      ],
+      "methods": [
+        "bt",
+        "go"
+      ],
+      "input_bytes": 491400032,
+      "input_files": 1,
+      "delay_ms": 30,
+      "limit_mib_s": 20
+    }
+  }
+}

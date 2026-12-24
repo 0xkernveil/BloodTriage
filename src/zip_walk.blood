@@ -1,0 +1,117 @@
+namespace triage
+
+@derive(Copy, Eq)
+priv enum ZipStage { Tail, Directory, Record, Done }
+
+priv struct ZipWalk {
+    priv selection: ModelZip
+    priv stage: ZipStage = .Tail
+    priv dir: ZipDirectory = ZipDirectory { start: 0, size: 0, count: 0 }
+    priv records: Vec<ZipRecord> = []
+    priv index: u64 = 0
+    priv start: u64
+    priv count: u64
+    priv requests: u64 = 0
+}
+
+priv fn indexed_format(file: Candidate) -> bool {
+    if file.kind == .Keras || file.kind == .Npz { return true }
+    if file.kind != .Pickle { return false }
+    let leaf = std.text.ascii_lower_str(file.name)
+    leaf.ends_with(".pt") || leaf.ends_with(".pth") || leaf.ends_with(".ckpt")
+}
+
+priv fn begin_zip_walk(mut r: Report, kind: Asset) -> ZipWalk {
+    r.format = if kind == .Keras { "Keras" } else if kind == .Npz { "NumPy NPZ" } else { "PyTorch ZIP" }
+    r.scope = "metadata"
+    r.note("model.zip_metadata", "info", "ZIP directory and selected metadata only. Unread members and partial arrays were not verified")
+    let n = std.num.min(r.size, ZIP_TAIL)
+    ZipWalk { selection: ModelZip { kind: kind }, start: r.size - n, count: n }
+}
+
+priv fn read_zip_directory(mut r: Report, mut walk: ZipWalk, raw: [u8]) fails { ZipIssue } {
+    r.fingerprint("zip.directory", raw)
+    walk.records = directory_records(mut r, mut walk.selection, walk.dir, raw)?
+    walk.stage = .Record
+}
+
+// A pure plan keeps bounds and validation identical for pread and HTTP. No
+// URL or filesystem name can be taken from a central directory.
+priv fn advance_zip(mut r: Report, mut walk: ZipWalk, raw: [u8]) fails { ZipIssue } {
+    if raw.len() != walk.count { fail ZipIssue {} }
+    match walk.stage {
+        .Tail => {
+            walk.dir = directory_location(raw, walk.start)?
+            if walk.dir.start < walk.start {
+                walk.stage = .Directory
+                walk.start = walk.dir.start
+                walk.count = walk.dir.size
+                return
+            }
+            let p = walk.dir.start - walk.start
+            if !fits(raw, p, walk.dir.size) { fail ZipIssue {} }
+            read_zip_directory(mut r, mut walk, raw[p..p + walk.dir.size])?
+        },
+        .Directory => read_zip_directory(mut r, mut walk, raw)?,
+        .Record => {
+            selected_record(mut r, mut walk.selection, walk.records[walk.index], raw)?
+            walk.index += 1
+        },
+        .Done => return,
+    }
+    if walk.index >= walk.records.len() { walk.stage = .Done; return }
+    walk.start = walk.records[walk.index].start
+    walk.count = member_length(walk.records[walk.index])?
+}
+
+priv fn zip_step(mut r: Report, mut walk: ZipWalk, raw: [u8]) {
+    advance_zip(mut r, mut walk, raw) catch {
+        ZipIssue { id, message, incomplete } => {
+            if incomplete { r.error(id, message) } else { r.invalid(id, message) }
+            walk.stage = .Done
+        },
+    }
+}
+
+// Reuse the initial range whenever it contains the complete selected record.
+// Every other request is charged before I/O, including headers and overreads.
+priv fn zip_needs_bytes(mut r: Report, mut walk: ZipWalk, prefix: [u8]) -> bool {
+    while walk.stage != .Done {
+        if fits(prefix, walk.start, walk.count) {
+            zip_step(mut r, mut walk, prefix[walk.start..walk.start + walk.count])
+            continue
+        }
+        if walk.requests >= 64 || r.bytes_read > TEXT_LIMIT || walk.count > TEXT_LIMIT - r.bytes_read {
+            r.error("limit.model_zip", "Sparse ZIP inspection exceeds the byte or request budget")
+            return false
+        }
+        walk.requests += 1
+        return true
+    }
+    false
+}
+
+priv fn remote_zip(mut r: Report, mut src: Remote, prefix: [u8], kind: Asset)
+    needs { std.sys.Process, std.sys.Fs, std.sys.Env } fails { RemoteError } {
+    let walk = begin_zip_walk(mut r, kind)
+    let buf = std.bytes.Bytes.new()
+    while zip_needs_bytes(mut r, mut walk, prefix) {
+        buf.clear()
+        request_range(mut src, mut r, walk.start, walk.count, mut buf)?
+        zip_step(mut r, mut walk, buf.view_of())
+    }
+    finish_model_zip(mut r, walk.selection)
+}
+
+priv fn local_zip(mut r: Report, fd: std.os.Fd, prefix: [u8], kind: Asset)
+    needs { std.sys.Fs } fails { std.sys.IoError } {
+    let walk = begin_zip_walk(mut r, kind)
+    let buf = std.bytes.Bytes.new()
+    while zip_needs_bytes(mut r, mut walk, prefix) {
+        buf.clear()
+        read_into(fd, walk.start, walk.count, mut buf)?
+        r.bytes_read += buf.len()
+        zip_step(mut r, mut walk, buf.view_of())
+    }
+    finish_model_zip(mut r, walk.selection)
+}

@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>BloodTriage performance</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;color:var(--foreground);font:13px/1.45 var(--font-sans);font-variant-numeric:tabular-nums}
+header,.choices,.methods,.legend{display:flex;align-items:center;gap:8px}
+header{justify-content:space-between;margin-bottom:12px;flex-wrap:wrap}
+select,button{font:inherit;cursor:pointer;color:var(--foreground);border:1px solid var(--border);background:var(--card);border-radius:calc(var(--radius) * .8);padding:5px 8px;min-height:32px}
+button[aria-pressed=true]{border-color:var(--foreground);background:var(--secondary);font-weight:600}
+select{max-width:100%;font-weight:600}
+.choices{gap:4px}
+.row{display:grid;grid-template-columns:154px 1fr 86px;gap:12px;align-items:center;height:35px}
+.label{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;letter-spacing:-.02em}
+.value{text-align:right;font-size:13px}
+.track{position:relative;background:var(--muted);height:12px;border-radius:3px}
+.bar{position:absolute;height:100%;border-radius:3px;background:var(--muted-foreground)}
+.target .label,.target .value{font-weight:700}
+.target .bar{background:var(--chart-1)}
+.spread{position:absolute;top:5px;height:2px;background:var(--foreground)}
+.spread::before,.spread::after{content:"";position:absolute;top:-3px;height:8px;border-left:1px solid var(--foreground)}
+.spread::after{right:0}
+.legend,footer{font-size:12px;color:var(--muted-foreground)}
+.legend{justify-content:space-between;margin:3px 0;gap:4px;flex-wrap:wrap}
+footer{border-top:1px solid var(--border);padding:9px 0 1px;margin-top:8px}
+@media(max-width:510px){.row{grid-template-columns:119px 1fr 70px;height:33px;gap:7px}.value,.label{font-size:12px}select{font-size:12px}.choices{gap:3px}button{padding:4px 7px;font-size:12px}header{gap:5px}.legend{font-size:11.5px}}
+</style>
+</head>
+<body>
+<header>
+<select id="case" aria-label="Scenario">
+  <option value="mixed">One batch per run</option>
+  <option value="mixed-10">10 passes per batch</option>
+  <option value="qwen">Qwen · local GGUF</option>
+  <option value="qwen-paced">Qwen · HTTP, 20 MiB/s</option>
+  <option value="stories-paced">Stories · HTTP, 20 MiB/s</option>
+</select>
+<div class="choices"><button id="time" aria-pressed="true">Time</button><button id="ram" aria-pressed="false">Memory</button></div>
+</header>
+<div id="caption" class="legend"></div>
+<div id="chart" aria-live="polite"></div>
+<footer id="note"></footer>
+<script>
+const data=/*DATA*/;
+const byId=id=>document.getElementById(id);
+byId("case").options[0].textContent=data.files+" per run";
+let rss=false;
+const fmt=n=>n.toLocaleString("en-US",{minimumFractionDigits:2,maximumFractionDigits:2});
+function draw(){
+ const key=byId("case").value, methods=data.cases[key], field=rss?"median_rss_mib":"median_ms";
+ const entries=Object.entries(methods).filter(([id,m])=>m[field]!=null && id!=="gguf-dump").sort((a,b)=>a[1][field]-b[1][field]);
+ const max=Math.max(...entries.map(([,m])=>rss?m[field]:m.p90_ms))*1.025;
+ const unit=rss?"MiB":"ms";
+ byId("caption").innerHTML=`<span>Median · ${methods.bt.n} samples per method</span><span>${rss?"Peak RSS":"p10–p90"} · lower is better</span>`;
+ byId("chart").innerHTML=entries.map(([id,m])=>{
+   const title=id==="lief-warm"?"Python · LIEF¹":id==="go"?"Go · GGUF":data.names[id];
+   const span=rss?"":`<i class="spread" style="left:${100*m.p10_ms/max}%;width:${100*(m.p90_ms-m.p10_ms)/max}%"></i>`;
+   return `<div class="row ${id==="bt"?"target":""}" title="${data.names[id]} · ${fmt(m[field])} ${unit}${rss?"":" · p10–p90 "+fmt(m.p10_ms)+"–"+fmt(m.p90_ms)}"><div class="label">${title}</div><div class="track"><div class="bar" style="width:${100*m[field]/max}%"></div>${span}</div><div class="value">${fmt(m[field])} ${unit}</div></div>`;
+ }).join("");
+ const note=key==="qwen"?"Qwen 0.5B metadata. Native CLIs only. Weights were not verified.":key.endsWith("paced")?
+ "Local HTTP with 30 ms added per response. "+(key==="qwen-paced"?"Both clients fetched 8 MiB each.":"Blood fetched 1 MiB and Go fetched 4 MiB."):
+ (key==="mixed-10"?"Ten passes over the same files in a single run. ":`${data.counts.elf} ELF, ${data.counts.pe} PE, ${data.counts.mach} Mach-O. `)+(rss?"RSS measured per process.":"¹ Python had already loaded LIEF.");
+ byId("note").textContent=data.cpu+" · "+note;
+ byId("time").setAttribute("aria-pressed",String(!rss));
+ byId("ram").setAttribute("aria-pressed",String(rss));
+}
+byId("case").onchange=draw;
+byId("time").onclick=()=>{rss=false;draw()};
+byId("ram").onclick=()=>{rss=true;draw()};
+draw();
+</script>
+</body>
+</html>

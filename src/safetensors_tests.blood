@@ -1,0 +1,83 @@
+namespace triage
+
+priv fn safe_fixture(json: str, payload: str) -> Report {
+    let b = std.bytes.Bytes.new()
+    b.push_u64_le(json.len())
+    b.push_str(json)
+    b.push_str(payload)
+    let r = Report { path: "fixture" }
+    analyze_bytes(mut r, .Safetensors, b.view_of(), Options {})
+    r
+}
+
+test "Safetensors scalar, zero dimension, reordered intervals and padding" {
+    let raw = r#"{"x":{"dtype":"U8","shape":[],"data_offsets":[0,1]},"empty":{"shape":[0,3],"dtype":"F32","data_offsets":[0,0]},"__metadata__":{"a":"b"}}  "#
+    let r = safe_fixture(raw, "x")
+    assert r.status == "ok"
+    let .Some(m) = r.model else { assert false; return }
+    assert m.tensor_count == 2 && m.metadata_count == 1
+    assert m.data_offset == raw.len() + 8 && m.expected_size == r.size
+    assert m.metadata_sha256 == digest(r#"{"a":"b"}"#)
+    assert m.tensor_table_sha256 == digest(raw)
+    assert text_report(r, false).contains("Safetensors  2 tensors  1 metadata")
+}
+
+test "Safetensors invalid header and trailing data retain separate diagnoses" {
+    for h in ["{}", "{}   "] {
+        let r = safe_fixture(h, "MZ")
+        assert r.status == "invalid" && r.model.is_some()
+        assert r.findings[1].id == "safetensors.trailing_magic"
+    }
+    for h in ["{}{}", "{}\n", " []", r#"{"__metadata__":{"a":1}}"#, r#"{"a":{},"b":true}"#,
+        r#"{"__metadata__":{},"\u005f_metadata__":{}}"#] {
+        let r = safe_fixture(h, "")
+        assert r.status == "invalid" && r.model.is_none()
+    }
+}
+
+test "Safetensors byte lengths use checked products and whole bytes" {
+    let two = safe_elements(std.json.Cursor.new(b"[2]"))?
+    assert expected_bytes(4, two)? == 1
+    assert (try expected_bytes(6, two)).is_err()
+    assert expected_bytes(6, safe_elements(std.json.Cursor.new(b"[4]"))?)? == 3
+    for raw in ["[18446744073709551615,2,0]", "[18446744073709551615,2]"] {
+        let overflow: Option<SafeShape> = try safe_elements(std.json.Cursor.new(raw))
+        assert overflow.is_none()
+    }
+    let empty = safe_elements(std.json.Cursor.new(b"[0,18446744073709551615]"))?
+    assert (try expected_bytes(8, empty)).is_err()
+    assert safe_target(b"\xff\xff\xff\xff\xff\xff\xff\xff{}", 10, MIB) == 0
+}
+
+test "Safetensors decoded keys and strict Unicode" {
+    for h in [r#"{"__metadata__":{"a":"x","a":"y"}}"#, r#"{"__metadata__":{"a":"x","\u0061":"y"}}"#,
+        r#"{"__metadata__":{"a":"\ud800"}}"#, r#"{"__metadata__":{"\udfff":"x"}}"#,
+        r#"{"a":{"dtype":"U8","shape":[0],"data_offsets":[0,0]},"\u0061":{"dtype":"U8","shape":[0],"data_offsets":[0,0]}}"#] {
+        assert safe_fixture(h, "").status == "invalid"
+    }
+    assert safe_fixture(r#"{"__metadata__":{"\ud83d\ude00":"\\ud800"}}"#, "").status == "ok"
+}
+
+test "Safetensors FP8 extensions occupy one byte" {
+    for dtype in ["F8_E8M0", "F8_E4M3FNUZ", "F8_E5M2FNUZ"] {
+        assert dtype_bits(dtype)? == 8
+    }
+}
+
+test "Safetensors scans decoded values and retains no raw keys or values" {
+    let r = safe_fixture(r#"{"__metadata__":{"secret-key":"private os.\u0073ystem https:\/\/private","b":"EVAL(x)","c":"\u202e","d":"\u0000"}}"#, "")
+    assert r.status == "review" && r.findings.len() == 5
+    assert r.findings[0].id == "safetensors.metadata_indicator"
+    assert r.findings[1].id == "safetensors.metadata_url" && r.findings[1].level == "warning"
+    assert r.findings[2].id == "safetensors.metadata_exec"
+    assert r.findings[3].id == "safetensors.metadata_bidi"
+    assert r.findings[4].id == "safetensors.metadata_indicator"
+    let encoded = std.json.encode(r)
+    assert !encoded.contains("private") && !encoded.contains("secret-key")
+}
+
+test "Safetensors links alone are informational and path suffixes are benign" {
+    let r = safe_fixture(r#"{"__metadata__":{"__globals__":"retrieval(x) powershells /bin/shapes","source":"https://host/model"}}"#, "")
+    assert r.status == "ok" && r.findings.len() == 1
+    assert r.findings[0].id == "safetensors.metadata_url" && r.findings[0].level == "info"
+}

@@ -1,0 +1,147 @@
+{
+  "stories-worker": {
+    "version": 3,
+    "metadata_count": 20,
+    "tensor_count": 57,
+    "data_offset": 727136,
+    "alignment": 32,
+    "expected_size": 19077344,
+    "file_type": 2,
+    "histogram": {
+      "F32": [
+        13,
+        14976
+      ],
+      "Q4_0": [
+        43,
+        8543232
+      ],
+      "Q8_0": [
+        1,
+        9792000
+      ]
+    },
+    "bytes_read": 1048576,
+    "templates": 0,
+    "output_bytes": {
+      "bt": 929,
+      "gguf-dump": 7543,
+      "gguf-warm": 7543
+    }
+  },
+  "qwen-worker": {
+    "version": 3,
+    "metadata_count": 26,
+    "tensor_count": 291,
+    "data_offset": 5947744,
+    "alignment": 32,
+    "expected_size": 491400032,
+    "file_type": 15,
+    "histogram": {
+      "F32": [
+        121,
+        286208
+      ],
+      "Q5_0": [
+        133,
+        266742784
+      ],
+      "Q8_0": [
+        13,
+        146105344
+      ],
+      "Q4_K": [
+        12,
+        29417472
+      ],
+      "Q6_K": [
+        12,
+        42900480
+      ]
+    },
+    "bytes_read": 8388608,
+    "templates": 1,
+    "output_bytes": {
+      "bt": 1181,
+      "gguf-dump": 32651,
+      "gguf-warm": 32651
+    }
+  },
+  "gguf-start": {
+    "scope": "startup only",
+    "output_bytes": {
+      "bt": 19,
+      "gguf-import": 0
+    }
+  },
+  "scale-1": {
+    "files": 173,
+    "images": 210,
+    "sections": 3902,
+    "imports": 16572,
+    "libraries": 467,
+    "projection_sha256": "9952411a36f23ebeac46698f8f52ccb5f73dc7242bcdcea0f124d46330fd511b",
+    "output_bytes": {
+      "bt": 808759,
+      "bt-text": 43551,
+      "object": 466810,
+      "lief-cc": 466810
+    }
+  },
+  "scale-2": {
+    "files": 346,
+    "images": 420,
+    "sections": 7804,
+    "imports": 33144,
+    "libraries": 934,
+    "projection_sha256": "f3c3fc5e32c333d680d3e92e382d9a9c52e77c0851b6a9794698396e9c7261a3",
+    "output_bytes": {
+      "bt": 1617518,
+      "bt-text": 87044,
+      "object": 933620,
+      "lief-cc": 933620
+    }
+  },
+  "scale-5": {
+    "files": 865,
+    "images": 1050,
+    "sections": 19510,
+    "imports": 82860,
+    "libraries": 2335,
+    "projection_sha256": "c95553f8fbbd547833cc90d4b89488ea727f2bb546935fff1e244f33e60695d1",
+    "output_bytes": {
+      "bt": 4043795,
+      "bt-text": 217524,
+      "object": 2334050,
+      "lief-cc": 2334050
+    }
+  },
+  "scale-10": {
+    "files": 1730,
+    "images": 2100,
+    "sections": 39020,
+    "imports": 165720,
+    "libraries": 4670,
+    "projection_sha256": "96d6c460468272711b86040f0a8af7bc6c90dfd36051f4ec378d231548eb9639",
+    "output_bytes": {
+      "bt": 8087590,
+      "bt-text": 434990,
+      "object": 4668100,
+      "lief-cc": 4668100
+    }
+  },
+  "scale-20": {
+    "files": 3460,
+    "images": 4200,
+    "sections": 78040,
+    "imports": 331440,
+    "libraries": 9340,
+    "projection_sha256": "1e276b6ccd974cd4a71acde6551df27bd74eab7fc7c3479207fb8d8685671234",
+    "output_bytes": {
+      "bt": 16175180,
+      "bt-text": 869920,
+      "object": 9336200,
+      "lief-cc": 9336200
+    }
+  }
+}

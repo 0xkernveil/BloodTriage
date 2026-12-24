@@ -1,0 +1,228 @@
+namespace triage
+
+priv const SAFE_MAX: u64 = 100000000
+
+// Once a local header is available, check both JSON object boundaries before
+// classifying an unnamed file. Detailed JSON validation belongs to the parser.
+priv fn safe_object(b: [u8], at: u64) -> bool {
+    if at > b.len() { return false }
+    let end = at
+    while end > 9 && b[end - 1] == 32 { end -= 1 }
+    end >= 10 && b[8] == '{' && b[end - 1] == '}'
+}
+
+priv fn model_kind(path: str, b: [u8], size: u64) -> Kind {
+    if std.text.ascii_lower_str(path).ends_with(".safetensors") { return .Safetensors }
+    let kind = identify(b)
+    if kind == .Unknown && b.len() >= 10 && b[8] == '{' {
+        let n = std.bytes.load_u64_le(b, 0)
+        if n >= 2 && n <= SAFE_MAX && 8 + n <= size {
+            return .Safetensors
+        }
+    }
+    kind
+}
+
+// A zero target means the initial probe already suffices to diagnose the error.
+priv fn safe_target(b: [u8], size: u64, limit: u64) -> u64 {
+    if b.len() < 9 || b[8] != '{' { return 0 }
+    let n = std.bytes.load_u64_le(b, 0)
+    if n < 2 || n > SAFE_MAX || n > limit || 8 + n > size { return 0 }
+    8 + n
+}
+
+priv struct SafeError { priv reason: str }
+@derive(Copy)
+priv struct Interval { priv start: u64, priv end: u64 }
+
+priv fn dtype_bits(dtype: str) -> u64 fails { SafeError } {
+    match dtype {
+        "U4" | "F4" => 4,
+        "F6_E2M3" | "F6_E3M2" => 6,
+        "BOOL" | "U8" | "I8" | "F8_E5M2" | "F8_E4M3" | "F8_E8M0" | "F8_E4M3FNUZ" | "F8_E5M2FNUZ" => 8,
+        "I16" | "U16" | "F16" | "BF16" => 16,
+        "I32" | "U32" | "F32" => 32,
+        "I64" | "U64" | "F64" | "C64" => 64,
+        _ => fail SafeError { reason: "Unknown tensor dtype" },
+    }
+}
+
+@derive(Copy)
+priv struct SafeShape { priv product: u64, priv has_zero: bool }
+
+priv fn safe_elements(shape: std.json.Cursor) -> SafeShape fails { SafeError, std.json.Bad } {
+    let c = shape
+    let rank: u64 = 0
+    let product: u64 = 1
+    let has_zero = false
+    while c.next_elem()? is .Some(dim) {
+        if rank == 64 { fail SafeError { reason: "Rank exceeds 64" } }
+        rank += 1
+        let n = dim.as_u64()?
+        if n == 0 { has_zero = true; continue }
+        if product > std.u64.MAX / n { fail SafeError { reason: "Shape overflow" } }
+        product *= n
+    }
+    SafeShape { product: product, has_zero: has_zero }
+}
+
+priv fn expected_bytes(bits: u64, shape: SafeShape) -> u64 fails { SafeError } {
+    // Even empty tensors must have a representable nonzero-dimension bit count.
+    if shape.product > std.u64.MAX / bits { fail SafeError { reason: "Tensor bit length overflow" } }
+    if shape.has_zero { return 0 }
+    let total = shape.product * bits
+    if total % 8 != 0 { fail SafeError { reason: "Tensor is not byte aligned" } }
+    total / 8
+}
+
+priv fn safe_interval(value: std.json.Cursor) -> Interval fails { SafeError, std.json.Bad } {
+    let c = value
+    let bad = SafeError { reason: "Expected two ordered data offsets" }
+    let .Some(a) = c.next_elem()? else { fail bad }
+    let start = a.as_u64()?
+    let .Some(b) = c.next_elem()? else { fail bad }
+    let end = b.as_u64()?
+    if start > end || c.next_elem()?.is_some() { fail bad }
+    Interval { start: start, end: end }
+}
+
+priv fn safe_tensor(value: std.json.Cursor, mut m: Model) -> Interval fails { SafeError, std.json.Bad } {
+    let c = value
+    let dtype: Option<str> = .None
+    let shape: Option<SafeShape> = .None
+    let offsets: Option<Interval> = .None
+    let bad = SafeError { reason: "Expected unique dtype, shape and data_offsets fields" }
+    while c.next_field()? is .Some(f) {
+        if f.key_eq("dtype") && dtype.is_none() {
+            if f.value.as_str_raw()?.len() > 48 { fail bad }
+            dtype = .Some(f.value.as_str()?)
+        } else if f.key_eq("shape") && shape.is_none() {
+            shape = .Some(safe_elements(f.value)?)
+        } else if f.key_eq("data_offsets") && offsets.is_none() {
+            offsets = .Some(safe_interval(f.value)?)
+        } else { fail bad }
+    }
+    let .Some(name) = dtype else { fail bad }
+    let .Some(elements) = shape else { fail bad }
+    let .Some(span) = offsets else { fail bad }
+    let n = expected_bytes(dtype_bits(name)?, elements)?
+    if n != span.end - span.start { fail SafeError { reason: "Tensor shape and byte extent disagree" } }
+    for t in mut m.tensor_types {
+        if t.name == name {
+            if t.bytes > std.u64.MAX - n { fail SafeError { reason: "Tensor histogram overflow" } }
+            t.count += 1
+            t.bytes += n
+            return span
+        }
+    }
+    m.tensor_types.push(TensorType { name: name.clone(), count: 1, bytes: n })
+    span
+}
+
+priv fn safe_key(f: std.json.Field) -> str fails { SafeError, std.json.Bad } {
+    let bad = SafeError { reason: "Key exceeds 4096 bytes" }
+    if f.key_raw.len() > 6 * 4096 { fail bad }
+    let key = f.key_str()?
+    if key.len() > 4096 { fail bad }
+    key
+}
+
+priv fn unique_keys(mut keys: Vec<str>) fails { SafeError } {
+    keys.sort()
+    for i in 1..keys.len() {
+        if keys[i] == keys[i - 1] { fail SafeError { reason: "Duplicate decoded key" } }
+    }
+}
+
+priv fn safe_table(mut r: Report, mut m: Model, raw: [u8]) -> Vec<Interval> fails { SafeError, std.json.Bad } {
+    // Cursor replaces lone surrogates. Check escaped strings before decoding
+    // keys and inspecting decoded metadata values.
+    if std.bytes.find_byte(raw, 0, raw.len(), 92) != raw.len() {
+        let strict = std.json.Pull.with_surrogates(raw, .Reject)
+        strict.skip_value()?
+    }
+    let root = std.json.Cursor.new(raw)
+    let keys: Vec<str> = []
+    let spans: Vec<Interval> = []
+    // Keep v1's raw JSON table digest. For package diffs also isolate
+    // descriptors so a metadata-only edit cannot imply changed tensors.
+    let descriptors = std.crypto.Sha256.new()
+    let seen_metadata = false
+    while root.next_field()? is .Some(field) {
+        let key = safe_key(field)?
+        if key == "__metadata__" {
+            if seen_metadata { fail SafeError { reason: "Duplicate metadata key" } }
+            seen_metadata = true
+            let meta = field.value
+            let names: Vec<str> = []
+            while meta.next_field()? is .Some(pair) {
+                if names.len() == 1000000 { fail SafeError { reason: "More than one million metadata keys" } }
+                let name = safe_key(pair)?
+                scan_unicode(mut r, name, "safetensors.metadata")
+                names.push(move name)
+                let value = pair.value.as_str()?
+                scan_indicators(mut r, value, false)
+                m.metadata_count += 1
+            }
+            unique_keys(mut names)?
+            m.metadata_sha256 = digest(field.value.raw()?)
+        } else {
+            if spans.len() == 1000000 { fail SafeError { reason: "More than one million tensors" } }
+            spans.push(safe_tensor(field.value, mut m)?)
+            descriptors.update(field.key_raw)
+            descriptors.update(b"\x00")
+            descriptors.update(field.value.raw()?)
+            descriptors.update(b"\x00")
+        }
+        keys.push(move key)
+    }
+    for byte in raw[root.offset()..raw.len()] {
+        if byte != 32 { fail SafeError { reason: "Only space padding is allowed" } }
+    }
+    unique_keys(mut keys)?
+    m.descriptors_sha256 = .Some(hex_digest(descriptors.finish()))
+    spans.sort_by { a, b =>
+        if a.start < b.start || (a.start == b.start && a.end < b.end) { Ordering.Less }
+        else if a.start == b.start && a.end == b.end { Ordering.Equal }
+        else { Ordering.Greater }
+    }
+    spans
+}
+
+priv fn inspect_safetensors(mut r: Report, b: [u8], limit: u64) {
+    if b.len() < 8 { return r.invalid("safetensors.header", "Missing header length") }
+    let n = std.bytes.load_u64_le(b, 0)
+    if n < 2 || n > SAFE_MAX { return r.invalid("safetensors.header", "Invalid header length") }
+    if n > limit { return r.error("limit.header", "Safetensors header exceeds $limit bytes") }
+    let at = 8 + n
+    if at > r.size {
+        return r.invalid("safetensors.truncated_header", "Incomplete Safetensors header")
+    }
+    if b.len() < at || b[8] != '{' || !std.bytes.is_valid_utf8(b[8..at]) {
+        return r.invalid("safetensors.header", "Expected a UTF-8 JSON object")
+    }
+    let m = Model {
+        version: 0, metadata_count: 0, tensor_count: 0, alignment: 1,
+        data_offset: at, expected_size: at, trailing_bytes: 0,
+        header_sha256: digest(b[0..at]), metadata_sha256: digest(b""),
+        tensor_table_sha256: digest(b[8..at])
+    }
+    let spans = safe_table(mut r, mut m, b[8..at]) catch {
+        std.json.Bad { .. } => return r.invalid("safetensors.header", "Malformed JSON or invalid field type"),
+        SafeError { reason } => return r.invalid("safetensors.header", reason),
+    }
+    let cursor: u64 = 0
+    for span in spans {
+        if span.start < cursor { return r.invalid("safetensors.overlap", "Tensor data overlaps") }
+        if span.start > cursor { return r.invalid("safetensors.gap", "Gap between tensor data ranges") }
+        if span.end > r.size - at { return r.invalid("safetensors.truncated", "Tensor data exceeds file size") }
+        cursor = span.end
+    }
+    m.tensor_count = spans.len()
+    m.expected_size = at + cursor
+    m.trailing_bytes = r.size - m.expected_size
+    if m.trailing_bytes > 0 {
+        r.invalid("safetensors.trailing_bytes", "${m.trailing_bytes} bytes follow the tensor data")
+    }
+    r.model = .Some(move m)
+}

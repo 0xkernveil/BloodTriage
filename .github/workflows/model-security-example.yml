@@ -1,0 +1,27 @@
+name: Model security example
+on:
+  workflow_dispatch:
+    inputs:
+      model:
+        description: Public model URL or checked-out model directory
+        type: string
+        required: true
+        default: https://huggingface.co/hf-internal-testing/tiny-random-bert@f171d7baecaf37b5da5a3616d8833b9969753535
+permissions:
+  actions: read
+  contents: read
+  security-events: write
+jobs:
+  preflight:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: ./
+        with:
+          model: ${{ inputs.model }}
+          fail-on: warning
+          upload-sarif: 'true'
+          sarif-anchor: .github/workflows/model-security-example.yml

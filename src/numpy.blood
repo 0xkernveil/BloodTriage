@@ -1,0 +1,209 @@
+namespace triage
+
+// NPY is a Python-literal *data* header. This recognizer accepts only its
+// dictionary, tuples, record descriptors, quoted strings, booleans and unsigned
+// dimensions. There is no expression evaluator, interpreter or pickle loader.
+priv const NPY_LIMIT: u64 = 262144
+priv struct NpyError { priv message: str = "Malformed or unsupported NumPy header" }
+@derive(Copy)
+priv struct Dtype { priv width: u64 = 0, priv object: bool = false }
+
+priv fn npy_space(raw: [u8], mut p: u64) {
+    while p < raw.len() && std.bytes.is_space(raw[p]) { p += 1 }
+}
+
+priv fn npy_eat(raw: [u8], mut p: u64, c: u8) -> bool {
+    npy_space(raw, mut p)
+    if p == raw.len() || raw[p] != c { return false }
+    p += 1
+    true
+}
+
+priv fn npy_require(raw: [u8], mut p: u64, c: u8) fails { NpyError } {
+    if !npy_eat(raw, mut p, c) { fail NpyError {} }
+}
+
+priv fn npy_string(raw: [u8], mut p: u64) -> str fails { NpyError } {
+    npy_space(raw, mut p)
+    if p == raw.len() || (raw[p] != 39 && raw[p] != 34) { fail NpyError {} }
+    let quote = raw[p]
+    p += 1
+    let s = std.bytes.Bytes.new()
+    while p < raw.len() {
+        let c = raw[p]
+        p += 1
+        if c == quote { return s.to_str() ?? (fail NpyError {}) }
+        if c == 10 || c == 13 || c == 0 || s.len() >= 4096 { fail NpyError {} }
+        if c == 92 {
+            if p == raw.len() { fail NpyError {} }
+            c = raw[p]
+            p += 1
+            if c == 'x' || c == 'u' || c == 'U' {
+                let digits = if c == 'x' { 2u64 } else if c == 'u' { 4u64 } else { 8u64 }
+                if !fits(raw, p, digits) { fail NpyError {} }
+                let v: u64 = 0
+                for _ in 0..digits {
+                    let .Some(n) = std.enc.hex_nibble(raw[p]) else { fail NpyError {} }
+                    v = v * 16 + n.to_u64()
+                    p += 1
+                }
+                c = if v < 128 { v.to_u8() } else { 255 }
+            } else if c != 92 && c != 39 && c != 34 && c != 'n' && c != 'r' && c != 't' { fail NpyError {} }
+        }
+        // Record labels may be Latin-1 in v1/v2. Only ASCII tokens are
+        // meaningful to the grammar. Never expose a record label.
+        s.push_byte(if c < 128 { c } else { 127 })
+    }
+    fail NpyError {}
+}
+
+priv fn npy_number(raw: [u8], mut p: u64) -> u64 fails { NpyError } {
+    npy_space(raw, mut p)
+    let begin = p
+    let n: u64 = 0
+    while p < raw.len() && raw[p] >= '0' && raw[p] <= '9' {
+        let next = (raw[p] - '0').to_u64()
+        if n > (std.u64.MAX - next) / 10 { fail NpyError {} }
+        n = n * 10 + next
+        p += 1
+    }
+    if p == begin { fail NpyError {} }
+    n
+}
+
+priv fn npy_product(n: u64, m: u64) -> u64 fails { NpyError } {
+    if m > 0 && n > std.u64.MAX / m { fail NpyError { message: "Overflow in array shape or dtype" } }
+    n * m
+}
+
+priv fn npy_shape(raw: [u8], mut p: u64) -> u64 fails { NpyError } {
+    npy_require(raw, mut p, '(')?
+    let count: u64 = 1
+    let dims: u64 = 0
+    while !npy_eat(raw, mut p, ')') {
+        if dims == 64 { fail NpyError {} }
+        count = npy_product(count, npy_number(raw, mut p)?)?
+        dims += 1
+        if !npy_eat(raw, mut p, ',') {
+            if dims == 1 { fail NpyError {} }
+            npy_require(raw, mut p, ')')?
+            break
+        }
+    }
+    count
+}
+
+priv fn npy_scalar(token: str) -> Dtype fails { NpyError } {
+    let i: u64 = 0
+    if token.starts_with("|") || token.starts_with("<") || token.starts_with(">") || token.starts_with("=") { i = 1 }
+    if i == token.len() { fail NpyError {} }
+    let code = token[i..token.len()]
+    if code == "O" || code == "O8" || code == "O4" || code == "object" || code == "object_" {
+        return Dtype { object: true }
+    }
+    if code == "?" || code == "bool" { return Dtype { width: 1 } }
+    let type = token.byte(i)
+    i += 1
+    let size = npy_number(token, mut i)?
+    if type == 'm' || type == 'M' {
+        if size != 8 || (i != token.len() && (token.byte(i) != '[' || !token.ends_with("]"))) { fail NpyError {} }
+    } else if i != token.len() { fail NpyError {} }
+    match type {
+        'U' => return Dtype { width: npy_product(size, 4)? },
+        'S' | 'V' | 'a' | 'm' | 'M' => (),
+        'b' => { if size != 1 { fail NpyError {} } },
+        'u' | 'i' => { if size != 1 && size != 2 && size != 4 && size != 8 { fail NpyError {} } },
+        'f' => { if size != 2 && size != 4 && size != 8 && size != 16 { fail NpyError {} } },
+        'c' => { if size != 8 && size != 16 && size != 32 { fail NpyError {} } },
+        _ => fail NpyError {},
+    }
+    Dtype { width: size }
+}
+
+priv fn npy_dtype(raw: [u8], mut p: u64, depth: u64) -> Dtype fails { NpyError } {
+    if depth > 16 { fail NpyError {} }
+    if !npy_eat(raw, mut p, '[') { return npy_scalar(npy_string(raw, mut p)?)? }
+    let dtype = Dtype {}
+    while !npy_eat(raw, mut p, ']') {
+        npy_require(raw, mut p, '(')?
+        if npy_eat(raw, mut p, '(') {
+            let _ = npy_string(raw, mut p)?
+            npy_require(raw, mut p, ',')?
+            let _ = npy_string(raw, mut p)?
+            npy_require(raw, mut p, ')')?
+        } else { let _ = npy_string(raw, mut p)? }
+        npy_require(raw, mut p, ',')?
+        let field = npy_dtype(raw, mut p, depth + 1)?
+        if npy_eat(raw, mut p, ',') {
+            field.width = npy_product(field.width, npy_shape(raw, mut p)?)?
+        }
+        npy_require(raw, mut p, ')')?
+        if field.width > std.u64.MAX - dtype.width { fail NpyError {} }
+        dtype.width += field.width
+        dtype.object = dtype.object || field.object
+        if !npy_eat(raw, mut p, ',') {
+            npy_require(raw, mut p, ']')?
+            break
+        }
+    }
+    dtype
+}
+
+priv fn npy_header(raw: [u8], size: u64) -> Dtype fails { NpyError } {
+    if raw.len() < 10 || !std.bytes.starts_with(raw, b"\x93NUMPY") ||
+        raw[6] < 1 || raw[6] > 3 || raw[7] != 0 { fail NpyError { message: "Missing NPY magic or unsupported version" } }
+    let start = if raw[6] == 1 { 10u64 } else { 12u64 }
+    if raw.len() < start { fail NpyError {} }
+    let n = if start == 10 { std.bytes.load_u16_le(raw, 8).to_u64() } else { std.bytes.load_u32_le(raw, 8).to_u64() }
+    if n == 0 || !fits(raw, start, n) || start + n > size || raw[start + n - 1] != 10 { fail NpyError {} }
+    let h = raw[start..start + n]
+    if raw[6] == 3 && !std.bytes.is_valid_utf8(h) { fail NpyError {} }
+    let p: u64 = 0
+    let dtype = Dtype {}
+    let count: u64 = 0
+    let descr = false
+    let shape = false
+    let order = false
+    npy_require(h, mut p, '{')?
+    while !npy_eat(h, mut p, '}') {
+        let name = npy_string(h, mut p)?
+        npy_require(h, mut p, ':')?
+        if name == "descr" && !descr {
+            dtype = npy_dtype(h, mut p, 0)?
+            descr = true
+        } else if name == "shape" && !shape {
+            count = npy_shape(h, mut p)?
+            shape = true
+        } else if name == "fortran_order" && !order {
+            npy_space(h, mut p)
+            if std.bytes.starts_with(h[p..h.len()], "True") { p += 4 }
+            else if std.bytes.starts_with(h[p..h.len()], "False") { p += 5 }
+            else { fail NpyError {} }
+            order = true
+        } else { fail NpyError {} }
+        if !npy_eat(h, mut p, ',') { npy_require(h, mut p, '}')?; break }
+    }
+    npy_space(h, mut p)
+    if p != h.len() || !descr || !shape || !order { fail NpyError {} }
+    if !dtype.object && size - start - n != npy_product(count, dtype.width)? {
+        fail NpyError { message: "NumPy payload length disagrees with shape and dtype" }
+    }
+    dtype
+}
+
+priv fn inspect_npy(mut r: Report, raw: [u8], size: u64) {
+    if raw.len() >= 12 && std.bytes.starts_with(raw, b"\x93NUMPY") && (raw[6] == 2 || raw[6] == 3) {
+        let required = std.bytes.load_u32_le(raw, 8).to_u64() + 12
+        if required > NPY_LIMIT && required <= size {
+            return r.error("limit.numpy", "NumPy header exceeds 256 KiB")
+        }
+    }
+    let dtype = npy_header(raw, size) catch {
+        NpyError { message } => return r.invalid("numpy.header", message),
+    }
+    if dtype.object {
+        r.once("numpy.object_dtype", "warning", "Object dtype indicates a pickle-backed array. Do not enable allow_pickle for untrusted input")
+        let at = if raw[6] == 1 { 10 + std.bytes.load_u16_le(raw, 8).to_u64() } else { 12 + std.bytes.load_u32_le(raw, 8).to_u64() }
+        if at == size { r.invalid("numpy.truncated", "Object array is missing its payload") }
+    }
+}

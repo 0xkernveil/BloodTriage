@@ -1,0 +1,121 @@
+namespace triage
+
+priv fn elf_arch(cpu: u16) -> str {
+    match cpu {
+        binfmt.EM_X86_64 => "x86_64",
+        binfmt.EM_AARCH64 => "arm64",
+        243 => "riscv64",
+        21 => "ppc64",
+        _ => "machine-$cpu",
+    }
+}
+
+priv fn elf_tables_bounded(b: [u8]) -> bool {
+    if b.len() < 64 { return true }
+    let count = std.bytes.load_u16_le(b, 60).to_u64()
+    let phnum = std.bytes.load_u16_le(b, 56).to_u64()
+    let at = std.bytes.load_u64_le(b, 40)
+    if at != 0 && fits(b, at, 64) {
+        if count == 0 { count = std.bytes.load_u64_le(b, at + 32) }
+        if phnum == 65535 { phnum = std.bytes.load_u32_le(b, at + 44).to_u64() }
+    }
+    count <= MAX_SECTIONS && phnum <= 1024
+}
+
+priv fn elf_symbols(mut r: Report, mut image: Image, mut work: Work,
+    b: [u8], file: binfmt.Elf64File, sh: binfmt.Shdr) -> bool {
+    let index = sh.sh_link.to_u64()
+    if index >= file.shdrs.len() || file.shdrs[index].sh_type != 3 ||
+        sh.sh_entsize != 24 || sh.sh_size % 24 != 0 {
+        r.invalid("elf.dynsym", "Invalid dynamic symbol table or linked string table")
+        return false
+    }
+    let .Some(names) = binfmt.section_bytes(b, file, index) else {
+        r.invalid("elf.strtab", "Dynamic string table exceeds the file")
+        return false
+    }
+    let count = sh.sh_size / 24
+    if count > work.symbols {
+        r.error("limit.symbols", "Too many ELF symbol records")
+        return false
+    }
+    work.symbols -= count
+    for i in 0..count {
+        let at = sh.sh_offset + i * 24
+        if std.bytes.load_u16_le(b, at + 6) != 0 || (b[at + 4] >> 4) == 0 { continue }
+        let .Some(name) = c_name(names, std.bytes.load_u32_le(b, at).to_u64()) else {
+            r.invalid("elf.symbol_name", "Invalid or oversized name for dynamic symbol $i")
+            return false
+        }
+        if !add_import(mut r, mut image, mut work, name, "") { return false }
+    }
+    true
+}
+
+priv fn inspect_elf(mut r: Report, b: [u8], opts: Options) {
+    if b.len() >= 6 && (b[4] != 2 || b[5] != 1) {
+        return r.unsupported("Expected little-endian ELF64")
+    }
+    if !elf_tables_bounded(b) { return r.error("limit.elf_headers", "Excessive ELF header counts") }
+    let .Some(file) = binfmt.parse_elf64(b) else {
+        return r.invalid("elf.header", "Malformed or truncated ELF64 headers")
+    }
+    let h = file.ehdr
+    if h.e_ehsize != 64 || h.e_version != 1 || (h.e_shstrndx != 0 && h.e_shstrndx >= file.shdrs.len()) {
+        return r.invalid("elf.header", "Invalid header size, version or section-name index")
+    }
+    let img = Image { arch: elf_arch(h.e_machine), size: b.len(), entry: .Some(h.e_entry) }
+    let work = Work { section_bytes: b.len() * 2 }
+    match h.e_type {
+        binfmt.ET_EXEC => img.flags.push("EXEC"),
+        binfmt.ET_DYN => img.flags.push("DYN"),
+        binfmt.ET_REL => img.flags.push("REL"),
+        _ => img.flags.push("TYPE-${h.e_type}"),
+    }
+    let dynamic = false
+    for ph in file.phdrs {
+        if ph.p_filesz > 0 && !fits(b, ph.p_offset, ph.p_filesz) {
+            return r.invalid("elf.segment_bounds", "A program segment extends past the file")
+        }
+        if ph.p_type == binfmt.PT_LOAD {
+            if ph.p_filesz > ph.p_memsz { return r.invalid("elf.segment_size", "PT_LOAD exceeds its memory size") }
+            if (ph.p_flags & 3) == 3 {
+                r.note("elf.writable_segment", "warning", "PT_LOAD at ${ph.p_offset} is writable and executable")
+            }
+        }
+        if ph.p_type == binfmt.PT_DYNAMIC { dynamic = true }
+        if ph.p_type == 0x6474e551 {
+            if (ph.p_flags & 1) != 0 {
+                img.flags.push("EXEC_STACK")
+                r.note("elf.executable_stack", "warning", "PT_GNU_STACK requests execution")
+            } else { img.flags.push("NX_STACK") }
+        }
+        if ph.p_type == 0x6474e552 { img.flags.push("GNU_RELRO") }
+    }
+    if dynamic {
+        if binfmt.dynamic_info(b, file) is .Some(d) {
+            img.libraries = d.needed.clone()
+        } else {
+            r.note("elf.dynamic_unreadable", "warning", "Cannot resolve the dynamic library table")
+        }
+    }
+    for i in 0..file.shdrs.len() {
+        let sh = file.shdrs[i]
+        if sh.sh_type == 0 { continue }
+        let name = "section-$i"
+        if h.e_shstrndx != 0 {
+            let names = file.shdrs[h.e_shstrndx]
+            if names.sh_type != 3 || !fits(b, names.sh_offset, names.sh_size) {
+                return r.invalid("elf.section_names", "Invalid section name table")
+            }
+            let table = b[names.sh_offset..names.sh_offset + names.sh_size]
+            name = c_name(table, sh.sh_name.to_u64()) ?? (return r.invalid("elf.section_name", "Invalid section name at index $i"))
+        }
+        let stored = if sh.sh_type == 8 { 0u64 } else { sh.sh_size }
+        let exec = (sh.sh_flags & 4) != 0
+        let perms = permissions((sh.sh_flags & 2) != 0, (sh.sh_flags & 1) != 0, exec)
+        if !section(mut r, mut img, mut work, b, name, sh.sh_offset, sh.sh_size, stored, perms, opts.x86 && exec) { return }
+        if sh.sh_type == 11 && !elf_symbols(mut r, mut img, mut work, b, file, sh) { return }
+    }
+    finish_image(mut r, move img, mut work, opts)
+}

@@ -1,0 +1,19 @@
+namespace triage
+
+test "argument handling, explicit network and literal paths" {
+    let opts = options(["scan", "--ndjson", "--x86", "--", "-a"])?
+    assert opts.paths[0] == "-a" && opts.x86 && opts.output == "ndjson"
+    assert (try options(["--wat"])).is_err()
+    assert (try options(["--format", "wrong", "--json", "file"])).is_err()
+    assert (try options(["diff", "only"])).is_err()
+    assert (try options(["range", "--full", "url"])).is_err()
+    assert (try options(["--max-header-mib", "0", "file"])).is_err()
+    assert (try options(["https://example.invalid/foo"])).is_err()
+    assert options(["range", "https://example.invalid/foo"])?.action == "range"
+}
+
+test "text mode escapes control sequences from untrusted names" {
+    let text = text_report(Report { path: "bad\n\x1b[2J" }, false)
+    assert !text.contains("\x1b")
+    assert !text.contains("bad\n")
+}

@@ -1,0 +1,284 @@
+namespace triage
+
+priv const HUB: str = "https://huggingface.co/"
+priv const OLLAMA: str = "https://ollama.com/"
+priv const REGISTRY: str = "https://registry.ollama.ai/v2/"
+priv const MANIFEST_LIMIT: u64 = 2097152
+priv const LIST_LIMIT: u64 = 20000
+
+priv struct Repository {
+    priv manifest: str
+    priv base: str
+    priv revision: str
+    priv folder: str = ""
+    priv selected: str = ""
+    priv ollama: bool = false
+}
+
+priv struct Candidate {
+    priv kind: Asset
+    priv name: str
+    priv url: str
+    priv media: str = ""
+    priv hash: str = ""
+    priv size: u64 = 0
+}
+
+priv struct ListingEntry {
+    priv name: str
+    priv blob: Option<str> = .None
+    priv in_scope: bool = true
+}
+
+priv struct Inventory {
+    priv listing: Vec<ListingEntry> = []
+    priv revision: str
+    priv listed: u64 = 0
+    priv files: std.Set<str> = std.Set.new()
+    priv items: Vec<Candidate> = []
+    priv outside: Vec<UncheckedFile> = []
+    priv other: Vec<UncheckedFile> = []
+}
+
+// Keep actionable names ahead of unrecognized files in the bounded preview.
+// Only a URL constructed from a validated Hub path and pinned revision may
+// become a follow-up scan. No values supplied by the files themselves.
+priv fn remember_file(mut list: Vec<UncheckedFile>, name: str, reason: str, url: str = "") {
+    if list.len() >= 16 || name.len() > 512 || has_bidi(name) || has_unicode_tags(name) { return }
+    let next: Option<str> = if starts_ascii(url, HUB) && url.len() <= 2048 { .Some(url.clone()) } else { .None }
+    list.push(UncheckedFile { name: name.clone(), reason: reason.clone(), url: move next })
+}
+
+priv fn safe_component(part: str) -> bool {
+    if part.is_empty() || part.len() > 128 || !identifier_byte(part.byte(0)) || part.contains("..") { return false }
+    for i in 1..part.len() {
+        let c = part.byte(i)
+        if !identifier_byte(c) && c != '.' && c != '-' { return false }
+    }
+    true
+}
+
+priv fn hex_string(s: str, n: u64) -> bool {
+    if s.len() != n { return false }
+    for i in 0..s.len() {
+        if std.enc.hex_nibble(s.byte(i)).is_none() { return false }
+    }
+    true
+}
+
+priv fn model_link(url: str) -> str {
+    for alias in ["https://hf.co/", "https://www.huggingface.co/"] {
+        if starts_ascii(url, alias) { return "$HUB${url[alias.len()..url.len()]}" }
+    }
+    url.clone()
+}
+
+priv fn hub_id_size(parts: Vec<str>) -> u64 {
+    if parts.len() == 1 || (parts.len() == 2 && parts[1].is_empty()) { return 1 }
+    if parts.len() >= 3 && (parts[1] == "blob" || parts[1] == "resolve" || parts[1] == "tree") { return 1 }
+    2
+}
+
+priv fn hub_weight_link(path: str) -> bool {
+    if !starts_ascii(path, HUB) { return false }
+    let kind = asset_kind(path)
+    if !weight_asset(kind) { return false }
+    let parts = path[HUB.len()..path.len()].clone().split("/")
+    let n = hub_id_size(parts)
+    parts.len() >= n + 3 && (parts[n] == "blob" || parts[n] == "resolve")
+}
+
+priv fn hub_model_page(path: str) -> bool {
+    if !starts_ascii(path, HUB) { return false }
+    let parts = path[HUB.len()..path.len()].clone().split("/")
+    let n = hub_id_size(parts)
+    parts.len() <= n || (parts.len() == n + 1 && parts[n].is_empty()) ||
+        parts[n] == "tree" || hub_weight_link(path)
+}
+
+priv fn repository(path: str) -> Repository fails { RemoteError } {
+    let bad = RemoteError { id: "model.link", message: "Expected a Hugging Face model repository or Ollama model page with optional tag" }
+    let end = if path.ends_with("/") { path.len() - 1 } else { path.len() }
+    if starts_ascii(path, OLLAMA) {
+        if end <= OLLAMA.len() { fail bad }
+        let parts = path[OLLAMA.len()..end].clone().split("/")
+        if parts.len() != 2 || !safe_component(parts[0]) { fail bad }
+        let model = parts[1].split(":")
+        if model.is_empty() || model.len() > 2 || !safe_component(model[0]) { fail bad }
+        let tag = if model.len() == 2 { model[1].clone() } else { "latest" }
+        if !safe_component(tag) { fail bad }
+        let root = "$REGISTRY${parts[0]}/${model[0]}"
+        return Repository { manifest: "$root/manifests/$tag", base: "$root/blobs/", revision: move tag, ollama: true }
+    }
+    if !starts_ascii(path, HUB) || end <= HUB.len() { fail bad }
+    let parts = path[HUB.len()..end].clone().split("/")
+    let n = hub_id_size(parts)
+    let rev = "main"
+    if parts.len() == n && parts[n - 1].contains("@") {
+        let version = parts[n - 1].split("@")
+        if version.len() != 2 || !safe_component(version[1]) { fail bad }
+        parts[n - 1] = version[0].clone()
+        rev = version[1].clone()
+    }
+    if parts.len() < n || !safe_component(parts[0]) || (n == 2 && !safe_component(parts[1])) ||
+        parts[0] == "datasets" || parts[0] == "spaces" || parts[0] == "api" { fail bad }
+    let folder = ""
+    let selected = ""
+    if parts.len() > n {
+        let direct = hub_weight_link(path)
+        if parts.len() < n + 2 || (!direct && parts[n] != "tree") || !safe_component(parts[n + 1]) { fail bad }
+        rev = parts[n + 1].clone()
+        for i in n + 2..parts.len() {
+            let part = ""
+            std.url.decode_segment(parts[i], mut part) catch { std.Malformed { .. } => fail bad }
+            if !safe_relative(part) || part.contains("/") { fail bad }
+            if direct && i + 1 == parts.len() { selected = "$folder$part" }
+            else { folder.push("$part/") }
+        }
+    }
+    let id = if n == 1 { parts[0].clone() } else { "${parts[0]}/${parts[1]}" }
+    Repository {
+        manifest: "${HUB}api/models/$id/revision/$rev?expand=sha&expand=siblings",
+        base: "$HUB$id/resolve/", revision: move rev, folder: move folder, selected: move selected
+    }
+}
+
+priv fn hub_inventory(repo: Repository, root: std.json.Cursor) -> Inventory fails { std.json.Bad, ModelDataError } {
+    let sha = root.field("sha")?.as_str()?
+    if (!hex_string(sha, 40) && !hex_string(sha, 64)) ||
+        ((hex_string(repo.revision, 40) || hex_string(repo.revision, 64)) &&
+         std.text.ascii_lower_str(repo.revision) != std.text.ascii_lower_str(sha)) {
+        fail ModelDataError { message: "Missing, invalid or unexpected Hub commit ID" }
+    }
+    let inv = Inventory { revision: sha.clone() }
+    let base = repo.base.clone()
+    // The Hub resolves short names (e.g. gpt2) to a canonical owner/repo.
+    // Never use a host, scheme or path suffix from the listing.
+    if root.opt_str("id")? is .Some(id) {
+        let pair = id.split("/")
+        if pair.len() != 2 || !safe_component(pair[0]) || !safe_component(pair[1]) {
+            fail ModelDataError { message: "Invalid canonical repository name" }
+        }
+        base = "$HUB$id/resolve/"
+    }
+    let entries = root.field("siblings")?
+    while entries.next_elem()? is .Some(entry) {
+        if inv.listed == LIST_LIMIT { fail ModelDataError { message: "Too many repository files" } }
+        inv.listed += 1
+        let name = entry.field("rfilename")?.as_str()?
+        if !safe_relative(name) || !inv.files.insert(name.clone()) {
+            fail ModelDataError { message: "Ambiguous, unsafe or duplicate repository path" }
+        }
+        // Git object IDs are declared by the Hub, never a locally verified
+        // hash of a partially read weight. Keep the full listing so a change
+        // in selection can be distinguished from an actual removal.
+        let blob = entry.opt_str("blobId")?
+        if blob is .Some(id) && !hex_string(id, 40) && !hex_string(id, 64) {
+            fail ModelDataError { message: "Invalid Hub blob ID" }
+        }
+        inv.listing.push(ListingEntry {
+            name: name.clone(), blob: move blob, in_scope: name.starts_with(repo.folder) && repo.selected.is_empty()
+        })
+        let kind = asset_kind(name)
+        if kind == .Unknown {
+            remember_file(mut inv.other, name, "other")
+            continue
+        }
+        let url = "$base$sha/"
+        std.enc.push_percent(mut url, name, .Path)
+        if !repo.selected.is_empty() {
+            // A direct weight link includes its companions but never expands
+            // to every alternative quantization or shard in the repository.
+            if weight_asset(kind) {
+                if name != repo.selected {
+                    remember_file(mut inv.outside, name, "selection", url)
+                    continue
+                }
+            } else if !name.starts_with(repo.folder) && name.contains("/") && !name.starts_with("chat_templates/") {
+                remember_file(mut inv.other, name, "selection")
+                continue
+            }
+        } else if !name.starts_with(repo.folder) {
+            remember_file(mut inv.other, name, "selection")
+            continue
+        }
+        if !repo.selected.is_empty() {
+            inv.listing[inv.listing.len() - 1].in_scope = true
+        }
+        inv.items.push(Candidate { kind: kind, name: move name, url: move url })
+    }
+    if !repo.selected.is_empty() && !inv.files.contains_str(repo.selected) {
+        fail ModelDataError { message: "Selected file absent from this Hub revision" }
+    }
+    // At the repository root prefer the base ONNX export to its family of
+    // model_*.onnx variants. A direct link or a subfolder selects them normally.
+    if repo.folder.is_empty() && repo.selected.is_empty() {
+        let chosen: Vec<Candidate> = []
+        for item in inv.items {
+            if item.kind == .Graph {
+                let filename = std.path.file_name(item.name) ?? ""
+                let dir = item.name[0..item.name.len() - filename.len()]
+                if filename.starts_with("model_") && inv.files.contains_str("${dir}model.onnx") {
+                    remember_file(mut inv.outside, item.name, "variant", item.url)
+                    continue
+                }
+            }
+            chosen.push(item.clone())
+        }
+        inv.items = move chosen
+    }
+    inv
+}
+
+priv fn layer_kind(media: str) -> Asset {
+    match media {
+        "application/vnd.ollama.image.model" | "application/vnd.ollama.image.adapter" |
+        "application/vnd.ollama.image.projector" => .Weights,
+        "application/vnd.ollama.image.template" | "application/vnd.ollama.image.prompt" => .Template,
+        "application/vnd.ollama.image.system" => .System,
+        "application/vnd.ollama.image.messages" => .Messages,
+        "application/vnd.ollama.image.params" => .Parameters,
+        _ => .Unknown,
+    }
+}
+
+priv fn ollama_inventory(repo: Repository, root: std.json.Cursor, raw: [u8]) -> Inventory
+    fails { std.json.Bad, ModelDataError } {
+    if root.field("schemaVersion")?.as_u64()? != 2 { fail ModelDataError { message: "Expected an Ollama v2 manifest" } }
+    let inv = Inventory { revision: "sha256:${digest(raw)}" }
+    let entries = root.field("layers")?
+    let model = false
+    while entries.next_elem()? is .Some(entry) {
+        if inv.listed == 128 { fail ModelDataError { message: "Too many Ollama layers" } }
+        inv.listed += 1
+        let media = entry.field("mediaType")?.as_str()?
+        let size = entry.field("size")?.as_u64()?
+        let id = entry.field("digest")?.as_str()?
+        if !id.starts_with("sha256:") || !hex_string(id[7..id.len()], 64) || size > 0x7fffffffffffffff {
+            fail ModelDataError { message: "Invalid layer digest or length" }
+        }
+        if media == "application/vnd.ollama.image.license" {
+            remember_file(mut inv.other, "License", "other")
+            continue
+        }
+        if media == "application/vnd.ollama.image.model" { model = true }
+        let kind = layer_kind(media)
+        let name = media.clone()
+        let count: u64 = 1
+        while !inv.files.insert(name.clone()) { count += 1; name = "$media#$count" }
+        inv.listing.push(ListingEntry { name: name.clone(), blob: .Some(id.clone()) })
+        inv.items.push(Candidate {
+            kind: kind, name: move name, media: move media, url: "${repo.base}$id",
+            hash: std.text.ascii_lower_str(id[7..id.len()].clone()), size: size
+        })
+    }
+    if !model { fail ModelDataError { message: "No downloadable model layer found in this Ollama manifest" } }
+    inv
+}
+
+priv fn inventory(repo: Repository, raw: [u8]) -> Inventory fails { std.json.Bad, ModelDataError } {
+    validate_document(raw)?
+    let root = std.json.Cursor.new(raw)
+    if repo.ollama { return ollama_inventory(repo, root, raw)? }
+    hub_inventory(repo, root)?
+}

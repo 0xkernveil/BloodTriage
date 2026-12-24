@@ -1,0 +1,108 @@
+namespace triage
+
+// One bounded representation feeds both revision comparison and the model
+// inventory. It contains hashes of prompts and loader fields, never their text.
+@derive(std.Json)
+priv struct ModelFile {
+    priv name: str
+    priv format: str
+    priv status: str
+    priv scope: str
+    priv bytes_read: u64
+    priv range_requests: u64
+    priv size: u64
+    priv weight: bool
+    priv sha256: Option<str>
+    priv declared_sha256: Option<str> = .None
+    priv archive: Option<ArchiveInfo> = .None
+    priv architectures: Vec<str> = []
+    priv adapter: Option<AdapterInfo> = .None
+    priv adapter_weight: bool = false
+    priv architecture: Option<str> = .None
+    priv header_sha256: Option<str> = .None
+    priv metadata_sha256: Option<str> = .None
+    priv tensor_table_sha256: Option<str> = .None
+    priv trailer_sha256: Option<str> = .None
+    priv fingerprints: Vec<Template>
+    priv findings: Vec<Finding>
+    priv omitted_findings: u64
+}
+
+@derive(std.Json)
+priv struct Snapshot {
+    priv transfer: Transfer = Transfer {}
+    priv source: str = ""
+    priv revision: Option<str> = .None
+    priv manifest_sha256: Option<str> = .None
+    priv status: str = "ok"
+    priv bytes_read: u64 = 0
+    priv range_requests: u64 = 0
+    priv bundle: Option<Bundle> = .None
+    priv files: Vec<ModelFile> = []
+    priv findings: Vec<Finding> = []
+    priv omitted_findings: u64 = 0
+}
+
+priv fn file_record(r: Report, name: str, media: str) -> ModelFile {
+    let file = ModelFile {
+        name: name.clone(), format: r.format.clone(), scope: r.scope.clone(), status: r.status.clone(),
+        bytes_read: r.bytes_read, size: r.size, range_requests: r.range_requests, sha256: r.sha256.clone(),
+        weight: weight_asset(asset_kind(name)) || weight_asset(layer_kind(media)) || r.model.is_some(),
+        declared_sha256: r.declared_sha256.clone(), archive: r.archive,
+        architectures: r.architectures.clone(), adapter: r.adapter.clone(), adapter_weight: adapter_weight(name, media),
+        fingerprints: r.fingerprints.clone(), findings: r.findings.clone(), omitted_findings: r.omitted_findings
+    }
+    if r.model is .Some(m) {
+        if m.architecture is .Some(arch) && safe_component(arch) { file.architecture = .Some(arch.clone()) }
+        file.header_sha256 = .Some(m.header_sha256.clone())
+        file.metadata_sha256 = .Some(m.metadata_sha256.clone())
+        file.tensor_table_sha256 = .Some(m.descriptors_sha256.clone() ?? m.tensor_table_sha256.clone())
+        file.trailer_sha256 = m.trailing_sample_sha256.clone()
+        for t in m.templates {
+            // A key becomes part of a human-readable change kind. Never
+            // interpolate arbitrary model-supplied controls or terminal text.
+            let field = t.clone()
+            if !safe_component(field.key) { field.key = "tokenizer.chat_template[${digest(field.key)}]" }
+            file.fingerprints.push(move field)
+        }
+    }
+    file
+}
+
+priv fn capture_report(mut snapshot: Snapshot, r: Report, name: str, media: str) {
+    snapshot.status = r.status.clone()
+    snapshot.transfer = r.transfer
+    snapshot.omitted_findings += r.omitted_findings
+    if !name.is_empty() {
+        snapshot.files.push(file_record(r, name, media))
+        snapshot.bytes_read += r.bytes_read
+        snapshot.range_requests += r.range_requests
+        return
+    }
+    snapshot.source = r.path.clone()
+    snapshot.manifest_sha256 = r.sha256.clone()
+    snapshot.findings = r.findings.clone()
+    snapshot.bytes_read = r.bytes_read
+    if r.bundle is .Some(group) {
+        snapshot.bytes_read = group.bytes_read
+        snapshot.range_requests = group.range_requests
+        snapshot.revision = .Some(group.revision.clone())
+        snapshot.bundle = r.bundle.clone()
+    }
+}
+
+priv fn collect_model(opts: Options, index: u64) -> Output
+    needs { std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Env } fails { std.sys.IoError } {
+    let cfg = opts.clone()
+    cfg.compare_inventory = opts.action == "diff-model"
+    cfg.action = "model"
+    cfg.output = "snapshot"
+    let path = opts.paths[index]
+    let literal = index >= opts.literal_from
+    let out = Output {}
+    out.snapshot.source = if !literal && url_like(path) { public_url(model_link(path)) ?? "<remote>" } else { path.clone() }
+    scan_model(mut out, path, cfg, literal)?
+    out.listing.sort_by { a, b => std.text.cmp(a.name, b.name) }
+    out.snapshot.files.sort_by { a, b => std.text.cmp(a.name, b.name) }
+    move out
+}

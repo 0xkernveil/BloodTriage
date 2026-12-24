@@ -1,0 +1,40 @@
+namespace triage
+
+test "mach thin images and short universal headers" {
+    let r = Report { path: "mach" }
+    let b = std.bytes.Bytes.new()
+    b.push_u32_le(binfmt.MH_MAGIC_64)
+    b.push_u32_le(binfmt.CPU_TYPE_ARM64)
+    b.push_u32_le(0)
+    b.push_u32_le(2)
+    while b.len() < 32 { b.push_byte(0) }
+    mach_slice(mut r, b.view_of(), 0, Options {})
+    assert r.images.len() == 1
+    assert r.images[0].arch == "arm64"
+    assert r.images[0].signature == "absent"
+    let bad = Report { path: "bad" }
+    inspect_universal(mut bad, b"\xca\xfe\xba\xbe", Options {})
+    assert bad.status == "invalid"
+}
+
+test "signature index cannot point at a short directory" {
+    let b = std.bytes.Bytes.new()
+    b.push_u32_be(binfmt.CS_SUPERBLOB_MAGIC)
+    b.push_u32_be(20)
+    b.push_u32_be(1)
+    b.push_u32_be(0)
+    b.push_u32_be(16)
+    assert signature_directory(b.view_of()).is_none()
+}
+
+test "Mach-O charges all symbol records including non-imports" {
+    let r = Report { path: "fat" }
+    let img = Image { arch: "arm64" }
+    let work = Work { section_bytes: 0, symbols: 1 }
+    let tab = binfmt.Symtab { symoff: 0, nsyms: 1, stroff: 16, strsize: 0 }
+    let bytes: [u8; 16] = [0; 16]
+    assert mach_imports(mut r, mut img, mut work, bytes, tab)
+    assert work.symbols == 0
+    assert !mach_imports(mut r, mut img, mut work, bytes, tab)
+    assert r.findings[0].id == "limit.symbols"
+}

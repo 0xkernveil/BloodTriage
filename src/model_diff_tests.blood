@@ -1,0 +1,39 @@
+namespace triage
+
+test "model diff validates revision syntax and scopes" {
+    let v = repository(model_link("https://hf.co/org/repo@v1.2-rc"))?
+    assert v.revision == "v1.2-rc" && v.base == "https://huggingface.co/org/repo/resolve/"
+    assert repository("https://huggingface.co/gpt2@latest")?.revision == "latest"
+    for s in ["https://huggingface.co/x/y@", "https://huggingface.co/x/y@a@b",
+        "https://huggingface.co/x/y@a/tree/b", "https://huggingface.co/x/y@.."] {
+        assert (try repository(s)).is_err()
+    }
+    let opts = options(["diff-model", "--base", "a", "--head", "b", "https://hf.co/o/r/"])?
+    assert opts.paths[0] == "https://huggingface.co/o/r/tree/a"
+    assert opts.paths[1] == "https://huggingface.co/o/r/tree/b"
+    assert opts.fail_level == 1
+    assert (try options(["diff-model", "--base", "a", "--head", "..", "https://hf.co/o/r"])).is_err()
+    assert (try options(["diff-model", "--base", "a", "--head", "b", "local"])).is_err()
+    assert (try options(["diff-model", "--base", "a", "--head", "b", "https://hf.co/o/r@c"])).is_err()
+    assert (try options(["diff-model", "--sarif", "a", "b"])).is_err()
+}
+
+test "model diff finding delta is a multiset and resolved signals do not raise warning policy" {
+    let f = Finding { id: "x", level: "warning", message: "x" }
+    let d = RevisionDiff {}
+    finding_delta(mut d, "m", [f.clone(), f.clone()], [f.clone()], true)
+    assert d.new_findings.is_empty() && d.resolved_findings.len() == 1 && d.highest_change == 1
+    finding_delta(mut d, "m", [f.clone()], [f.clone(), f.clone()], true)
+    assert d.new_findings.len() == 1 && d.highest_change == 2
+    finding_delta(mut d, "m", [f.clone()], [], false)
+    assert d.resolved_findings.len() == 1
+}
+
+test "model diff validates manifest object IDs and retains unrecognized names" {
+    let repo = repository("https://huggingface.co/o/r")?
+    let doc = r#"{"sha":"abbaabbaabbaabbaabbaabbaabbaabbaabbaabba","siblings":[{"rfilename":"report.txt","blobId":"aaaaaaaabbbbbbbbccccccccddddddddeeeeeeee"}]}"#
+    let inv = inventory(repo, doc)?
+    assert inv.listing.len() == 1 && inv.listing[0].blob.is_some() && inv.items.is_empty()
+    let malformed: Option<Inventory> = try inventory(repo, doc.replace("aaaaaaaabbbbbbbbccccccccddddddddeeeeeeee", "secret"))
+    assert malformed.is_none()
+}

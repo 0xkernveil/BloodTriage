@@ -1,0 +1,136 @@
+namespace triage
+
+priv fn pe_arch(cpu: u16) -> str {
+    match cpu {
+        binfmt.PE_MACHINE_AMD64 => "x86_64",
+        binfmt.PE_MACHINE_ARM64 => "arm64",
+        0x14c => "x86",
+        0x1c4 => "arm",
+        _ => "machine-$cpu",
+    }
+}
+
+priv const PE_DESCRIPTORS: u64 = 4096
+priv const PE_NAME_BYTES: u64 = 4096
+
+@derive(Copy)
+priv enum PeImportError { Invalid, Limit }
+
+// Only the file-backed part of a single mapping is readable. A record must
+// not spill into an adjacent section, a virtual tail or the file overlay.
+priv fn pe_span(file: binfmt.PeFile, rva: u64) -> (u64, u64) fails { PeImportError } {
+    if rva == 0 || rva > 0xffffffff { fail .Invalid }
+    let .Some(at) = binfmt.rva_to_offset(file, rva.to_u32()) else { fail .Invalid }
+    if rva < file.header_limit { return (at, file.header_limit - rva) }
+    let end = 1u64 << 32
+    for s in file.sections {
+        let start = s.virtual_address.to_u64()
+        let raw = s.size_of_raw_data.to_u64()
+        let size = if s.virtual_size == 0 { raw } else { s.virtual_size.to_u64() }
+        if start > rva {
+            if size > 0 { end = std.num.min(end, start) }
+        } else if rva - start < size {
+            end = std.num.min(end, start + std.num.min(size, raw))
+            return (at, std.num.min(end - rva, file.file_len - at))
+        }
+    }
+    fail .Invalid
+}
+
+priv fn pe_record(file: binfmt.PeFile, rva: u64, size: u64) -> u64 fails { PeImportError } {
+    let (at, available) = pe_span(file, rva)?
+    if available < size { fail .Invalid }
+    at
+}
+
+priv fn pe_name(b: [u8], file: binfmt.PeFile, rva: u64, skip: u64) -> str fails { PeImportError } {
+    let (at, available) = pe_span(file, rva)?
+    if available <= skip { fail .Invalid }
+    let start = at + skip
+    let limit = start + std.num.min(available - skip, PE_NAME_BYTES + 1)
+    let end = std.bytes.find_byte(b, start, limit, 0)
+    if end - start > PE_NAME_BYTES { fail .Limit }
+    if end == start || end == limit { fail .Invalid }
+    std.bytes.to_str_ascii(b[start..end]) catch { std.Malformed { .. } => fail .Invalid }
+}
+
+priv fn pe_imports(mut r: Report, mut img: Image, mut work: Work, b: [u8], file: binfmt.PeFile) -> bool
+    fails { PeImportError } {
+    let wide = file.header.pe32_plus
+    let stride = if wide { 8u64 } else { 4u64 }
+    let flag = if wide { 1u64 << 63 } else { 1u64 << 31 }
+    let index: u64 = 0
+    loop {
+        if (index + 1) * 20 > file.import_size.to_u64() { fail .Invalid }
+        let at = pe_record(file, file.import_rva.to_u64() + index * 20, 20)?
+        let lookup = std.bytes.load_u32_le(b, at).to_u64()
+        let name = std.bytes.load_u32_le(b, at + 12).to_u64()
+        let iat = std.bytes.load_u32_le(b, at + 16).to_u64()
+        if lookup == 0 && name == 0 && iat == 0 && std.bytes.load_u64_le(b, at + 4) == 0 {
+            if index == 0 { r.note("pe.no_import_names", "warning", "Import directory declared but no library names decoded") }
+            return true
+        }
+        if index >= PE_DESCRIPTORS { fail .Limit }
+        let dll = pe_name(b, file, name, 0)?
+        if dll.len() > work.name_bytes { fail .Limit }
+        work.name_bytes -= dll.len()
+        let bound = std.bytes.load_u32_le(b, at + 4) != 0
+        let table = if lookup == 0 { iat } else { lookup }
+        let delta: u64 = 0
+        loop {
+            let pos = pe_record(file, table + delta, stride)?
+            let thunk = if wide { std.bytes.load_u64_le(b, pos) } else { std.bytes.load_u32_le(b, pos).to_u64() }
+            if table != iat {
+                let slot = pe_record(file, iat + delta, stride)?
+                let address = if wide { std.bytes.load_u64_le(b, slot) } else { std.bytes.load_u32_le(b, slot).to_u64() }
+                // Binding replaces entries with addresses, never the terminator.
+                if (address == 0) != (thunk == 0) || (!bound && address != thunk) { fail .Invalid }
+            }
+            if thunk == 0 { break }
+            if work.imports == 0 { fail .Limit }
+            let symbol = if (thunk & flag) != 0 {
+                if thunk - flag > 65535 { fail .Invalid }
+                "#${thunk - flag}"
+            } else {
+                if thunk > 0x7fffffff { fail .Invalid }
+                pe_name(b, file, thunk, 2)?
+            }
+            if !add_import(mut r, mut img, mut work, symbol, dll) { return false }
+            delta += stride
+        }
+        img.libraries.push(move dll)
+        index += 1
+    }
+}
+
+priv fn inspect_pe(mut r: Report, b: [u8], opts: Options) {
+    let .Some(file) = binfmt.parse_pe(b) else {
+        return r.invalid("pe.header", "Malformed DOS, COFF, optional or section header")
+    }
+    let h = file.header
+    r.format = if h.pe32_plus { "PE32+" } else { "PE32" }
+    if file.sections.is_empty() { return r.invalid("pe.empty", "A PE image must declare sections") }
+    if file.sections.len() > MAX_SECTIONS {
+        return r.error("limit.sections", "Too many PE sections")
+    }
+    let img = Image { arch: pe_arch(h.machine), size: b.len(), entry: .Some(h.address_of_entry_point.to_u64()) }
+    let work = Work { section_bytes: b.len() * 2 }
+    if (h.characteristics & 0x2000) != 0 { img.flags.push("DLL") }
+    if (h.dll_characteristics & 0x40) != 0 { img.flags.push("DYNAMIC_BASE") }
+    if (h.dll_characteristics & 0x100) != 0 { img.flags.push("NX_COMPAT") }
+    else { r.note("pe.no_nx", "info", "NX_COMPAT is absent") }
+    if (h.dll_characteristics & 0x4000) != 0 { img.flags.push("GUARD_CF") }
+    for s in file.sections {
+        let perms = permissions(s.readable(), (s.characteristics & 0x80000000) != 0, s.executable())
+        if !section(mut r, mut img, mut work, b, s.name(), s.pointer_to_raw_data.to_u64(),
+            s.virtual_size.to_u64(), s.size_of_raw_data.to_u64(), perms, opts.x86 && s.executable()) { return }
+    }
+    if file.import_rva != 0 || file.import_size != 0 {
+        match (try pe_imports(mut r, mut img, mut work, b, file)) {
+            .Ok(complete) => if !complete { return },
+            .Err(.Invalid) => return r.invalid("pe.import_directory", "Malformed or unmapped PE import record"),
+            .Err(.Limit) => return r.error("limit.imports", "PE import count or name length exceeds the scan budget"),
+        }
+    }
+    finish_image(mut r, move img, mut work, opts)
+}

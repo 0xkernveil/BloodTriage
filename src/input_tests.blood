@@ -1,0 +1,43 @@
+namespace triage
+
+test "same reader handles local files and missing inputs" {
+    provide { std.sys.Host } {
+        let missing = load("tests/this-does-not-exist", Options {})
+        assert missing.report.status == "error"
+        let file = load("package.blood", Options {})
+        assert file.report.status == "unsupported"
+    }
+}
+
+test "small complete model receives a whole-file digest" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("blood-triage")?
+        defer temp.close_quiet()
+        let path = temp.join("example")?
+        let b = tiny_model()
+        std.sys.Fs.write(path, b.into_vec())?
+        let input = load(path, Options {})
+        assert input.report.status == "ok"
+        assert input.report.scope == "full"
+        assert input.report.sha256.is_some()
+    }
+}
+
+test "scan releases oversized scratch even on read failure" {
+    provide { std.sys.Host } {
+        let scratch = std.bytes.Bytes.with_capacity(16 * MIB + 1)
+        let missing = load_into("tests/this-does-not-exist", Options {}, mut scratch)
+        assert missing.report.status == "error" && scratch.cap() == 0
+    }
+}
+
+test "full model hashing refuses the SHA-256 length boundary before reading" {
+    provide { std.sys.Host } {
+        let fd = std.sys.Fs.open("package.blood", .ReadNonBlockNoFollow)?
+        defer std.sys.Fs.close_quiet(move fd)
+        let r = Report { path: "large", size: 1u64 << 61 }
+        whole_model(mut r, fd, b"", true)?
+        assert r.status == "error" && r.findings[0].id == "limit.hash"
+        assert r.bytes_read == 0 && r.sha256.is_none() && r.merkle_sha256.is_none()
+    }
+}

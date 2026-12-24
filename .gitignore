@@ -1,0 +1,19 @@
+# Build artifacts and checkout-local toolchain
+build/
+.local/
+.blood/
+
+# Python and tests
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+bench/public-models-report.partial.json
+
+# OS and editor files
+.DS_Store
+Thumbs.db
+*.swp
+
+# Local promotional materials
+marketing/

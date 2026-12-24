@@ -1,0 +1,146 @@
+namespace triage
+
+@derive(Copy, std.Json)
+priv struct FindingCounts {
+    priv info: u64 = 0
+    priv warning: u64 = 0
+    priv error: u64 = 0
+    priv omitted: u64 = 0
+}
+
+@derive(std.Json)
+priv struct CodeSignal {
+    priv path: str
+    priv id: str
+    priv level: str
+}
+
+@derive(std.Json)
+priv struct Coverage {
+    priv transfer: Transfer = Transfer {}
+    priv listed: u64 = 0
+    priv selected: u64 = 0
+    priv checked: u64 = 0
+    priv failed: u64 = 0
+    priv skipped: u64 = 0
+    priv outside_selection: u64 = 0
+    priv full_file_hashes: u64 = 0
+    priv partial_files: u64 = 0
+    priv bytes_read: u64 = 0
+    priv range_requests: u64 = 0
+    priv complete_for_selection: bool = false
+    priv budget_exhausted: bool = false
+    priv unchecked_preview: Vec<UncheckedFile> = []
+}
+
+@derive(Copy, std.Json)
+priv struct ModelBudget {
+    priv max_files: u64
+    priv max_header_bytes: u64
+    priv remote_bundle_bytes: Option<u64> = .None
+    priv remote_bundle_ranges: Option<u64> = .None
+}
+
+@derive(std.Json)
+priv struct SecurityBom {
+    priv schema: str = "blood-triage/bom/v1"
+    priv scanner_version: str = VERSION
+    priv source: str
+    priv source_kind: str
+    priv revision: Option<str>
+    priv manifest_sha256: Option<str>
+    priv status: str
+    priv weight_formats: Vec<str> = []
+    priv architectures: Vec<str> = []
+    priv external_code: Vec<CodeSignal> = []
+    priv files: Vec<ModelFile> = []
+    priv findings: Vec<Finding> = []
+    priv summary: FindingCounts = FindingCounts {}
+    priv coverage: Coverage = Coverage {}
+    priv limits: ModelBudget
+}
+
+priv fn code_signal(id: str) -> bool {
+    match id {
+        "model.custom_code" | "model.external_code" | "model.trust_requested" | "model.python_trust" |
+        "model.native" | "peft.external_library" | "onnx.custom_domain" |
+        "keras.lambda" | "keras.external_module" | "keras.custom_object" | "keras.builtin_function" |
+        "torchscript.code" => true,
+        _ => false,
+    }
+}
+
+priv fn count_findings(mut bom: SecurityBom, path: str, items: Vec<Finding>) {
+    for f in items {
+        if f.level == "error" { bom.summary.error += 1 }
+        else if f.level == "warning" { bom.summary.warning += 1 }
+        else { bom.summary.info += 1 }
+        if f.id.starts_with("limit.") { bom.coverage.budget_exhausted = true }
+        if code_signal(f.id) {
+            bom.external_code.push(CodeSignal { path: path.clone(), id: f.id.clone(), level: f.level.clone() })
+        }
+    }
+}
+
+priv fn unique_label(mut labels: Vec<str>, value: str) {
+    if !value.is_empty() && value.len() <= 128 && !labels.contains(value) { labels.push(value.clone()) }
+}
+
+priv fn build_bom(move snap: Snapshot, opts: Options, remote: bool) -> SecurityBom {
+    let source_kind = if !remote { "local" } else if starts_ascii(snap.source, HUB) && hub_model_page(snap.source) {
+        "huggingface"
+    } else if starts_ascii(snap.source, OLLAMA) { "ollama" } else { "remote_file" }
+    let bom = SecurityBom {
+        source: snap.source.clone(), source_kind: move source_kind, revision: snap.revision.clone(),
+        manifest_sha256: snap.manifest_sha256.clone(), status: snap.status.clone(),
+        limits: ModelBudget { max_files: opts.model_files, max_header_bytes: opts.header_limit }
+    }
+    bom.summary.omitted = snap.omitted_findings
+    bom.coverage.transfer = snap.transfer
+    bom.coverage.bytes_read = snap.bytes_read
+    bom.coverage.range_requests = snap.range_requests
+    bom.coverage.complete_for_selection = snap.status != "error" && snap.status != "unsupported" && snap.omitted_findings == 0
+    if remote { bom.limits.remote_bundle_bytes = .Some(opts.model_budget) }
+    if bom.source_kind == "huggingface" || bom.source_kind == "ollama" {
+        bom.limits.remote_bundle_ranges = .Some(BUNDLE_RANGES)
+    }
+    if snap.bundle is .Some(group) {
+        bom.coverage.listed = group.listed
+        bom.coverage.selected = group.candidates
+        bom.coverage.outside_selection = group.listed - group.candidates
+        bom.coverage.checked = group.checked
+        bom.coverage.failed = group.failed
+        bom.coverage.skipped = group.skipped
+        bom.coverage.unchecked_preview = group.unchecked.clone()
+    } else if !snap.files.is_empty() {
+        bom.coverage.listed = 1
+        bom.coverage.selected = 1
+        if snap.status == "error" || snap.status == "unsupported" { bom.coverage.failed = 1 }
+        else { bom.coverage.checked = 1 }
+    }
+    count_findings(mut bom, "", snap.findings)
+    for file in snap.files {
+        if file.weight && file.format != "unknown" { unique_label(mut bom.weight_formats, file.format) }
+        if file.architecture is .Some(arch) && safe_component(arch) { unique_label(mut bom.architectures, arch) }
+        for arch in file.architectures { unique_label(mut bom.architectures, arch) }
+        if file.sha256.is_some() { bom.coverage.full_file_hashes += 1 }
+        else if file.bytes_read > 0 { bom.coverage.partial_files += 1 }
+        count_findings(mut bom, file.name, file.findings)
+    }
+    bom.architectures.sort()
+    bom.weight_formats.sort()
+    bom.findings = std.mem.replace(mut snap.findings, [])
+    bom.files = std.mem.replace(mut snap.files, [])
+    bom
+}
+
+priv fn run_bom(opts: Options) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Env }
+    fails { std.sys.IoError } {
+    let out = collect_model(opts, 0)?
+    let snap = std.mem.replace(mut out.snapshot, Snapshot {})
+    let bom = build_bom(move snap, opts, opts.literal_from > 0 && url_like(opts.paths[0]))
+    std.sys.Stdio.write_out(std.json.encode(bom))?
+    std.sys.Stdio.write_out("\n")?
+    if bom.summary.omitted > 0 { return 2 }
+    out.code
+}

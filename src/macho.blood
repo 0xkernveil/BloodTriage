@@ -1,0 +1,179 @@
+namespace triage
+
+priv fn mach_arch(cpu: u32, subtype: u32) -> str {
+    let sub = subtype & 0x00ffffff
+    if cpu == binfmt.CPU_TYPE_ARM64 { return if sub == 2 { "arm64e" } else { "arm64" } }
+    if cpu == binfmt.CPU_TYPE_X86_64 { return if sub == 8 { "x86_64h" } else { "x86_64" } }
+    "cpu-$cpu-$sub"
+}
+
+priv fn signature_directory(blob: [u8]) -> Option<u64> {
+    if blob.len() < 20 || std.bytes.load_u32_be(blob, 0) != binfmt.CS_SUPERBLOB_MAGIC { return .None }
+    let size = std.bytes.load_u32_be(blob, 4).to_u64()
+    let count = std.bytes.load_u32_be(blob, 8).to_u64()
+    if size < 20 || size > blob.len() || count > 256 || count > (size - 12) / 8 { return .None }
+    let cd: Option<u64> = .None
+    for i in 0..count {
+        let slot = 12 + i * 8
+        let pos = std.bytes.load_u32_be(blob, slot + 4).to_u64()
+        if pos < 12 + count * 8 || pos > size - 8 { return .None }
+        let len = std.bytes.load_u32_be(blob, pos + 4).to_u64()
+        if len < 8 || len > size - pos { return .None }
+        if std.bytes.load_u32_be(blob, slot) == 0 {
+            if cd.is_some() || len < 44 || std.bytes.load_u32_be(blob, pos) != binfmt.CS_CODEDIRECTORY_MAGIC { return .None }
+            cd = .Some(pos)
+        }
+    }
+    cd
+}
+
+priv fn mach_signature(mut r: Report, img: Image, b: [u8], file: binfmt.Mach64File) -> str {
+    let .Some(s) = file.code_signature else {
+        if file.header.filetype != binfmt.MH_OBJECT { r.note("macho.unsigned", "info", "${img.arch} has no LC_CODE_SIGNATURE") }
+        return "absent"
+    }
+    let at = s.dataoff.to_u64()
+    let len = s.datasize.to_u64()
+    if !fits(b, at, len) {
+        r.invalid("macho.signature_bounds", "LC_CODE_SIGNATURE exceeds ${img.arch} slice")
+        return "malformed"
+    }
+    let blob = b[at..at + len]
+    let .Some(cd) = signature_directory(blob) else {
+        r.invalid("macho.signature_directory", "Malformed ${img.arch} signature directory")
+        return "malformed"
+    }
+    // Multiple slots can include requirements, entitlements and CMS. The Blood
+    // verifier implements a specific single-directory ad-hoc layout only.
+    let adhoc = (std.bytes.load_u32_be(blob, cd + 12) & binfmt.CS_ADHOC) != 0
+    if !adhoc { return "embedded_unverified" }
+    if std.bytes.load_u32_be(blob, 8) != 1 { return "adhoc_unverified" }
+    match (try binfmt.verify_adhoc(b)) {
+        .Ok(_) => "adhoc_verified",
+        .Err(.BadHash { page }) => {
+            r.invalid("macho.page_hash", "${img.arch} ad-hoc page $page does not match the stored hash")
+            "adhoc_invalid"
+        },
+        .Err(e) => {
+            r.note("macho.adhoc_unverified", "warning", "${img.arch} ad-hoc verification unavailable ($e)")
+            "adhoc_unverified"
+        },
+    }
+}
+
+priv fn mach_imports(mut r: Report, mut img: Image, mut work: Work, b: [u8], tab: binfmt.Symtab) -> bool {
+    let count = tab.nsyms.to_u64()
+    let at = tab.symoff.to_u64()
+    let names = tab.stroff.to_u64()
+    let n = tab.strsize.to_u64()
+    if !fits(b, at, count * 16) || !fits(b, names, n) {
+        r.invalid("macho.symbol_bounds", "Symbol or string table exceeds the image")
+        return false
+    }
+    if count > work.symbols {
+        r.error("limit.symbols", "Too many Mach-O symbol records")
+        return false
+    }
+    work.symbols -= count
+    for i in 0..count {
+        let pos = at + i * 16
+        let ty = b[pos + 4]
+        if (ty & binfmt.N_STAB) != 0 || (ty & binfmt.N_EXT) == 0 || (ty & binfmt.N_TYPE) != binfmt.N_UNDF { continue }
+        let .Some(name) = c_name(b[names..names + n], std.bytes.load_u32_le(b, pos).to_u64()) else {
+            r.invalid("macho.symbol_name", "Invalid or oversized undefined symbol at index $i")
+            return false
+        }
+        if !add_import(mut r, mut img, mut work, name, "") { return false }
+    }
+    true
+}
+
+priv fn mach_slice(mut r: Report, b: [u8], offset: u64, opts: Options) {
+    let work = Work { section_bytes: 0 }
+    inspect_mach_slice(mut r, b, offset, opts, mut work)
+}
+
+priv fn inspect_mach_slice(mut r: Report, b: [u8], offset: u64, opts: Options, mut work: Work) {
+    if b.len() >= 32 && (std.bytes.load_u32_le(b, 16) > 8192 || std.bytes.load_u32_le(b, 20) > 8388608) {
+        return r.error("limit.load_commands", "Mach-O load commands exceed their count or size limit")
+    }
+    let .Some(file) = binfmt.parse_macho64(b) else {
+        return r.invalid("macho.header", "Invalid Mach-O header or load commands at offset $offset")
+    }
+    if file.sections.len() > work.sections { return r.error("limit.sections", "Too many Mach-O sections") }
+    let h = file.header
+    let img = Image { arch: mach_arch(h.cputype, h.cpusubtype), offset: offset, size: b.len(), entry: file.entryoff }
+    work.sections -= file.sections.len()
+    // Validated slices are disjoint, so their byte budgets sum to at most twice
+    // the container size. Record and name budgets span the whole container.
+    work.section_bytes = b.len() * 2
+    if (h.flags & 0x200000) != 0 { img.flags.push("PIE") }
+    if (h.flags & 0x20000) != 0 {
+        img.flags.push("ALLOW_STACK_EXECUTION")
+        r.note("macho.executable_stack", "warning", "${img.arch} allows stack execution")
+    }
+    if (h.flags & 0x1000000) != 0 { img.flags.push("NO_HEAP_EXECUTION") }
+    if file.dylib_names.len() > work.name_bytes {
+        return r.error("limit.imports", "Mach-O library names exceed the scan budget")
+    }
+    work.name_bytes -= file.dylib_names.len()
+    img.libraries = binfmt.linked_dylibs(file)
+    let idx: u64 = 0
+    for seg in file.segments {
+        if seg.filesize > 0 && !fits(b, seg.fileoff, seg.filesize) {
+            return r.invalid("macho.segment_bounds", "Segment ${seg.name()} extends past the slice")
+        }
+        let prot = seg.initprot
+        let perms = permissions((prot & 1) != 0, (prot & 2) != 0, (prot & 4) != 0)
+        if perms.ends_with("wx") && h.filetype != binfmt.MH_OBJECT {
+            r.note("macho.writable_segment", "warning", "${img.arch} segment ${seg.name()} starts writable and executable")
+        }
+        for _ in 0..seg.nsects.to_u64() {
+            let s = file.sections[idx]
+            idx += 1
+            let ty = s.flags & 255
+            let stored = if ty == 1 || ty == 12 || ty == 18 { 0u64 } else { s.size }
+            let code = (s.flags & 0x80000400) != 0
+            let name = "${s.segment_name()},${s.name()}"
+            let object_rights = if code { "r-x" } else { "r--" }
+            if !section(mut r, mut img, mut work, b, name, s.offset.to_u64(), s.size, stored,
+                if h.filetype == binfmt.MH_OBJECT { object_rights } else { perms }, opts.x86 && code) { return }
+        }
+    }
+    if file.symtab is .Some(tab) {
+        if !mach_imports(mut r, mut img, mut work, b, tab) { return }
+    }
+    img.signature = mach_signature(mut r, img, b, file)
+    finish_image(mut r, move img, mut work, opts)
+}
+
+priv fn inspect_universal(mut r: Report, b: [u8], opts: Options) {
+    let .Some(h) = binfmt.fat_header(b) else { return r.invalid("macho.fat_header", "Truncated universal header") }
+    if h.slots > 32 { return r.error("limit.fat_slices", "More than 32 universal slices or a non-Mach container") }
+    let slices = binfmt.fat_slices(b)
+    if slices.is_empty() || slices.len() != h.slots.to_u64() {
+        return r.invalid("macho.fat_table", "Invalid universal slice table")
+    }
+    let start = 8 + slices.len() * (if h.wide { 32u64 } else { 20u64 })
+    let work = Work { section_bytes: 0 }
+    for i in 0..slices.len() {
+        let s = slices[i]
+        if s.offset < start || s.size < 32 || !fits(b, s.offset, s.size) ||
+            s.align > 63 || (s.offset % (1u64 << s.align.to_u64())) != 0 {
+            return r.invalid("macho.slice_bounds", "Invalid bounds or alignment of slice $i")
+        }
+        for j in 0..i {
+            let prev = slices[j]
+            if s.offset < prev.offset + prev.size && prev.offset < s.offset + s.size {
+                return r.invalid("macho.slice_overlap", "Slices $j and $i overlap")
+            }
+        }
+        let slice = b[s.offset..s.offset + s.size]
+        if identify(slice) != .Mach { return r.unsupported("Expected 64-bit Mach-O in universal slice $i") }
+        if std.bytes.load_u32_le(slice, 4) != s.cputype || std.bytes.load_u32_le(slice, 8) != s.cpusubtype {
+            return r.invalid("macho.slice_cpu", "CPU type differs between slice $i and the universal table")
+        }
+        inspect_mach_slice(mut r, slice, s.offset, opts, mut work)
+        if r.status == "invalid" || r.status == "error" { return }
+    }
+}

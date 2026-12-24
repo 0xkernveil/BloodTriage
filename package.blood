@@ -1,0 +1,13 @@
+Package {
+    name: "triage"
+    src: "src"
+    entry: "triage.main"
+    caps: [.Env, .Fs, .Stdio, .Process]
+    deps: [
+        Dep { name: "binfmt", source: .Blood }
+        Dep { name: "gguf", source: .Blood }
+        Dep { name: "merkle", source: .Blood }
+        Dep { name: "zip", source: .Blood }
+        Dep { name: "tar", source: .Blood }
+    ]
+}

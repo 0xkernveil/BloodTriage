@@ -1,0 +1,156 @@
+namespace triage
+
+@derive(Copy, std.Json)
+priv struct Summary {
+    priv reports: u64 = 0
+    priv skipped: u64 = 0
+    priv review: u64 = 0
+    priv invalid: u64 = 0
+    priv errors: u64 = 0
+    priv findings: u64 = 0
+}
+
+priv struct Output {
+    priv snapshot: Snapshot = Snapshot {}
+    priv listing: Vec<ListingEntry> = []
+    priv summary: Summary = Summary {}
+    priv code: u8 = 0
+    priv results: u64 = 0
+    priv json: std.bytes.Bytes = std.bytes.Bytes.new()
+    priv visited: u64 = 0
+}
+
+priv fn quoted(s: str) -> str {
+    let b = std.bytes.Bytes.new()
+    std.json.push_str_with(mut b, s, std.json.PutStrOptions { escape_del: true, escape_non_ascii: true })
+    b.to_str() ?? "\"?\""
+}
+
+priv fn text_report(r: Report, verbose: bool) -> str {
+    let s = "[${r.status}] ${quoted(r.path)}  ${r.format}  ${r.size} B  (${r.scope})\n"
+    if r.range_requests > 0 { s.push("  HTTP  ${r.range_requests} range requests  ${r.bytes_read} B accepted\n") }
+    if r.sha256 is .Some(hash) { s.push("  SHA-256  $hash\n") }
+    if r.merkle_sha256 is .Some(hash) { s.push("  Merkle   $hash  (SHA-256, 1 MiB leaves)\n") }
+    for img in r.images {
+        s.push("  ${img.arch}  ${img.sections.len()} sections  ${img.libraries.len()} libraries  ${img.imports.len()} imports")
+        if img.signature != "n/a" { s.push("  signature=${img.signature}") }
+        s.push("\n")
+        if !img.flags.is_empty() { s.push("    ${std.text.join(img.flags, " ")}\n") }
+        if img.x86 is .Some(isa) {
+            s.push("    x86-64  ${isa.instructions} instructions  ${isa.bytes_scanned} B  ${std.text.join(isa.extensions, " ")}")
+            if isa.limited { s.push(" (sampled)") }
+            s.push("\n")
+        }
+        if verbose {
+            for sec in img.sections {
+                s.push("    ${sec.permissions}  ${sec.file_size} B  H=${sec.entropy}  ${quoted(sec.name)}\n")
+            }
+            for lib in img.libraries { s.push("    library  ${quoted(lib)}\n") }
+            for sym in img.imports { s.push("    import   ${quoted(sym)}\n") }
+        }
+    }
+    if r.codesign is .Some(v) { s.push("  Apple codesign  $v\n") }
+    if r.adapter is .Some(a) {
+        let name = a.base_model ?? "(unavailable)"
+        let rev = a.revision ?? "(unavailable)"
+        let family = a.peft_type ?? "PEFT"
+        s.push("  $family  base=$name  revision=$rev  pinned=${a.pinned}\n")
+    }
+    if r.model is .Some(m) {
+        if r.format == "Safetensors" {
+            s.push("  Safetensors  ${m.tensor_count} tensors  ${m.metadata_count} metadata  read ${r.bytes_read} B\n")
+        } else {
+            s.push("  GGUF v${m.version}  ${m.tensor_count} tensors  ${m.metadata_count} keys  read ${r.bytes_read} B\n")
+        }
+        if m.name is .Some(name) { s.push("  Name  ${quoted(name)}\n") }
+        if m.architecture is .Some(arch) { s.push("  Architecture  ${quoted(arch)}\n") }
+        if !m.tensor_types.is_empty() {
+            s.push("  Tensors")
+            for t in m.tensor_types { s.push("  ${t.name}=${t.count}") }
+            s.push("\n")
+        }
+        s.push("  Header SHA-256  ${m.header_sha256}\n")
+        for t in m.templates { s.push("  ${quoted(t.key)}  ${t.bytes} B  ${t.sha256}\n") }
+        if r.scope != "full" { s.push("  Tensor contents not verified\n") }
+    }
+    if r.archive is .Some(a) {
+        s.push("  ${a.entries} entries  ${a.scanned} inspected  ${a.skipped} skipped  ${a.unpacked_bytes} B unpacked\n")
+    }
+    if r.bundle is .Some(b) {
+        s.push("  Revision  ${b.revision}\n")
+        s.push("  ${b.checked}/${b.candidates} selected files inspected  ${b.failed} failed  ${b.skipped} skipped  ${b.listed - b.candidates} outside scope\n")
+        s.push("  ${b.review} for review  ${b.invalid} invalid  ${b.bytes_read} B accepted including manifest\n")
+        if b.range_requests > 0 { s.push("  ${b.range_requests} range requests across the selected files\n") }
+        for item in b.unchecked {
+            if verbose || item.reason != "other" { s.push("  Unchecked (${item.reason})  ${quoted(item.name)}\n") }
+            if verbose && item.url is .Some(url) { s.push("    ${quoted(url)}\n") }
+        }
+    }
+    for f in r.findings { s.push("  ${f.level}  ${f.id}  ${quoted(f.message)}\n") }
+    if r.omitted_findings > 0 { s.push("  ${r.omitted_findings} additional findings omitted\n") }
+    s
+}
+
+priv fn begin_output(opts: Options) -> Output needs { std.sys.Stdio } fails { std.sys.IoError } {
+    if opts.output == "json" {
+        std.sys.Stdio.write_out(r#"{"schema":"blood-triage/v1","reports":["#)?
+    }
+    if opts.output == "sarif" {
+        std.sys.Stdio.write_out(SARIF_OPEN)?
+        std.sys.Stdio.write_out(std.json.encode(VERSION))?
+        std.sys.Stdio.write_out(SARIF_RESULTS)?
+    }
+    let out = Output {}
+    if opts.output == "json" || opts.output == "ndjson" { out.json.resize(16384, 0) }
+    out
+}
+
+// Keep initialized storage across reports. Derived to_json counts any bytes
+// that do not fit, so only a new high-water mark needs a second pass.
+priv fn emit_json(mut buf: std.bytes.Bytes, r: Report, comma: bool, newline: bool)
+    needs { std.sys.Stdio } fails { std.sys.IoError } {
+    loop {
+        let at: u64 = 0
+        {
+            let dst = buf.slice_mut(0, buf.len())
+            if comma && dst.len() > 0 { dst[0] = ','; at = 1 }
+            std.Json.to_json(r, mut dst, mut at)
+            if at < dst.len() {
+                if newline { dst[at] = '\n'; at += 1 }
+                return std.sys.Stdio.write_out(dst[0..at])?
+            }
+        }
+        buf.resize(at + 2, 0)
+    }
+}
+
+priv fn emit(mut out: Output, r: Report, opts: Options, name: str = "", media: str = "") needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let code = r.exit_code(opts.fail_level)
+    out.code = std.num.max(out.code, code)
+    if r.status == "invalid" { out.summary.invalid += 1 }
+    if r.status == "review" { out.summary.review += 1 }
+    if code == 2 { out.summary.errors += 1 }
+    out.summary.findings += r.findings.len() + r.omitted_findings
+    if opts.output == "json" || opts.output == "ndjson" {
+        emit_json(mut out.json, r, opts.output == "json" && out.summary.reports != 0, opts.output == "ndjson")?
+    } else if opts.output == "snapshot" {
+        capture_report(mut out.snapshot, r, name, media)
+    } else if opts.output == "sarif" {
+        sarif_report(mut out, r)?
+    } else {
+        std.sys.Stdio.write_out(text_report(r, opts.verbose))?
+    }
+    out.summary.reports += 1
+}
+
+priv fn end_output(out: Output, opts: Options) -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let s = out.summary
+    if opts.output == "json" {
+        std.sys.Stdio.write_out("],\"summary\":${std.json.encode(s)}}\n")?
+    } else if opts.output == "sarif" {
+        std.sys.Stdio.write_out("]}]}\n")?
+    } else if opts.output == "text" && (s.reports != 1 || s.skipped != 0) {
+        std.sys.Stdio.write_out("${s.reports} reports  ${s.review} for review  ${s.invalid} invalid  ${s.errors} errors  ${s.skipped} skipped\n")?
+    }
+    out.code
+}

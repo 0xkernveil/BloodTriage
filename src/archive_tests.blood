@@ -1,0 +1,56 @@
+namespace triage
+
+test "member names are data only" {
+    assert !safe_archive_name("../../outside")
+    assert !safe_archive_name("a/../b")
+    assert !safe_archive_name("D:\\temp\\example")
+    assert !safe_archive_name("/absolute")
+    assert safe_archive_name("docs/info")
+}
+
+test "archives inspect direct members and never recurse" {
+    provide { std.sys.Stdio.Null } {
+        let m = tiny_model()
+        let z = zip.Archive.new()
+        z.put("model.gguf", m.view_of(), .Deflated)?
+        z.put("inner.zip", b"PK\x03\x04", .Stored)?
+        let data = zip.Archive.to_bytes(z)
+        let r = Report { path: "x", format: "ZIP" }
+        let out = Output {}
+        inspect_archive(mut out, mut r, data.view_of(), Options {})?
+        assert out.summary.reports == 1
+        assert r.status == "review"
+        let .Some(info) = r.archive else { assert false; return }
+        assert info.scanned == 1 && info.skipped == 1
+    }
+}
+
+test "truncated TAR is a refusal" {
+    provide { std.sys.Stdio.Null } {
+        let r = Report { path: "bad", format: "TAR" }
+        let out = Output {}
+        inspect_archive(mut out, mut r, b"abc", Options {})?
+        assert r.status == "invalid"
+    }
+}
+
+test "SARIF local URIs preserve file identity" {
+    assert sarif_uri("/a b/#.exe") == "file:///a%20b/%23.exe"
+    assert sarif_uri("sample?x") == "./sample%3Fx"
+}
+
+test "remote SARIF locations escape UTF-8 bytes and preserve URL delimiters" {
+    assert sarif_uri("https://[::1]:443/é%20x?q=1&b=2#x") == "https://[::1]:443/%C3%A9%20x?q=1&b=2#x"
+    assert sarif_uri("http://x/ \n\x7f%") == "http://x/%20%0A%7F%25"
+}
+
+test "a mislabeled nested archive gets a child report" {
+    provide { std.sys.Stdio.Null } {
+        let r = Report { path: "outer" }
+        let out = Output {}
+        let stats = ArchiveInfo { entries: 1 }
+        member(mut out, mut r, mut stats, "nested.gguf", b"PK\x03\x04", Options {})?
+        assert stats.scanned == 1 && stats.skipped == 0
+        assert out.summary.invalid == 1 && r.findings.is_empty()
+    }
+}

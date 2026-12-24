@@ -1,0 +1,787 @@
+{
+  "elf-ls": {
+    "files": 1,
+    "images": 1,
+    "sections": 29,
+    "imports": 122,
+    "libraries": 3,
+    "projection_sha256": "28d0b3d59fe2629c30ec46f5efd3b7a7f6130c169803c6566b28a70ed50e214b",
+    "output_bytes": {
+      "bt": 4964,
+      "lief-cc": 2593,
+      "object": 2593,
+      "lief-py": 2593,
+      "lief-warm": 2593
+    }
+  },
+  "win-python": {
+    "files": 1,
+    "images": 1,
+    "sections": 6,
+    "imports": 44,
+    "libraries": 8,
+    "projection_sha256": "6a175bf554d17fddabb53b40f994a26aa7b699dfd754f7afc8dbc50f85bd9c99",
+    "output_bytes": {
+      "bt": 3245,
+      "lief-cc": 2454,
+      "object": 2454,
+      "lief-py": 2454,
+      "lief-warm": 2454
+    }
+  },
+  "mac-ls": {
+    "files": 1,
+    "images": 2,
+    "sections": 23,
+    "imports": 181,
+    "libraries": 6,
+    "projection_sha256": "bd88201ad496162d0172ebbd0399d0173cc3bbeb6dcf0cebf71c19f75b7c36eb",
+    "output_bytes": {
+      "bt": 5590,
+      "lief-cc": 3505,
+      "object": 3505,
+      "lief-py": 3505,
+      "lief-warm": 3505
+    }
+  },
+  "elf-rg": {
+    "files": 1,
+    "images": 1,
+    "sections": 25,
+    "imports": 0,
+    "libraries": 0,
+    "projection_sha256": "f29712ca9094cb0edf47a1fab0ece165636693c194470f9a061e5c47f0190539",
+    "output_bytes": {
+      "bt": 3004,
+      "lief-cc": 884,
+      "object": 884,
+      "lief-py": 884,
+      "lief-warm": 884
+    }
+  },
+  "win-rg": {
+    "files": 1,
+    "images": 1,
+    "sections": 7,
+    "imports": 130,
+    "libraries": 6,
+    "projection_sha256": "4cbc7fcc96f81993d8494e4caecaa4fcb4f68d1ccea15761eaeb03f842276299",
+    "output_bytes": {
+      "bt": 5843,
+      "lief-cc": 4659,
+      "object": 4659,
+      "lief-py": 4659,
+      "lief-warm": 4659
+    }
+  },
+  "mac-rg": {
+    "files": 1,
+    "images": 1,
+    "sections": 16,
+    "imports": 130,
+    "libraries": 2,
+    "projection_sha256": "caa084f3da73e8707febc8752688bb74a4e2758c536bf813633512081d91d9a0",
+    "output_bytes": {
+      "bt": 4702,
+      "lief-cc": 3042,
+      "object": 3042,
+      "lief-py": 3042,
+      "lief-warm": 3042
+    }
+  },
+  "elf": {
+    "files": 104,
+    "images": 104,
+    "sections": 3016,
+    "imports": 7598,
+    "libraries": 138,
+    "projection_sha256": "21b6038d9e8e8a2c70c8bc55bfe537b4f1923de7a1884eb8e966465ba2f63ad0",
+    "output_bytes": {
+      "bt": 449617,
+      "lief-cc": 203449,
+      "object": 203449,
+      "lief-py": 203449,
+      "lief-warm": 203449
+    }
+  },
+  "pe": {
+    "files": 32,
+    "images": 32,
+    "sections": 195,
+    "imports": 4219,
+    "libraries": 223,
+    "projection_sha256": "b2ecc6dd753adb1baea29c0fa28ac36d836e29b0cf08a48ac35c0fb076c790d6",
+    "output_bytes": {
+      "bt": 195959,
+      "lief-cc": 168350,
+      "object": 168350,
+      "lief-py": 168350,
+      "lief-warm": 168350
+    }
+  },
+  "mach": {
+    "files": 37,
+    "images": 74,
+    "sections": 691,
+    "imports": 4755,
+    "libraries": 106,
+    "projection_sha256": "30d9744f603feef456d6f745a0f9091776c04b694030e205e214a3dea7294306",
+    "output_bytes": {
+      "bt": 163183,
+      "lief-cc": 95011,
+      "object": 95011,
+      "lief-py": 95011,
+      "lief-warm": 95011
+    }
+  },
+  "mixed": {
+    "files": 173,
+    "images": 210,
+    "sections": 3902,
+    "imports": 16572,
+    "libraries": 467,
+    "projection_sha256": "9952411a36f23ebeac46698f8f52ccb5f73dc7242bcdcea0f124d46330fd511b",
+    "output_bytes": {
+      "bt": 808759,
+      "lief-cc": 466810,
+      "object": 466810,
+      "lief-py": 466810,
+      "lief-warm": 466810
+    }
+  },
+  "releases": {
+    "files": 6,
+    "images": 6,
+    "sections": 94,
+    "imports": 529,
+    "libraries": 16,
+    "projection_sha256": "7a03356a5a51a78a1891fb1a04ec33cbf3ceed95aa8130b6e257ff2ba8a23d77",
+    "output_bytes": {
+      "bt": 27326,
+      "lief-cc": 17536,
+      "object": 17536,
+      "lief-py": 17536,
+      "lief-warm": 17536
+    }
+  },
+  "zip": {
+    "files": 174,
+    "images": 210,
+    "sections": 3902,
+    "imports": 16572,
+    "libraries": 467,
+    "projection_sha256": "6171fc5751b96b52aa46c4b96cb50919152c0e9235ecef1d60ead08d96608078",
+    "output_bytes": {
+      "bt": 811080,
+      "lief-py": 466916,
+      "lief-warm": 466916
+    }
+  },
+  "tar": {
+    "files": 174,
+    "images": 210,
+    "sections": 3902,
+    "imports": 16572,
+    "libraries": 467,
+    "projection_sha256": "cf90194738a4c0eaf6e3de56906489027aee81b5c95e754bf34ba3e635bdd70e",
+    "output_bytes": {
+      "bt": 811080,
+      "lief-py": 466916,
+      "lief-warm": 466916
+    }
+  },
+  "diff-pe": {
+    "matched_changes": 202,
+    "blood_changes": 208,
+    "output_bytes": {
+      "bt": 24336,
+      "lief-cc": 11511
+    }
+  },
+  "diff-gguf": {
+    "matched_changes": 4,
+    "blood_changes": 7,
+    "output_bytes": {
+      "bt": 1539,
+      "ggml": 263
+    }
+  },
+  "stories": {
+    "version": 3,
+    "metadata_count": 20,
+    "tensor_count": 57,
+    "data_offset": 727136,
+    "alignment": 32,
+    "expected_size": 19077344,
+    "file_type": 2,
+    "histogram": {
+      "F32": [
+        13,
+        14976
+      ],
+      "Q4_0": [
+        43,
+        8543232
+      ],
+      "Q8_0": [
+        1,
+        9792000
+      ]
+    },
+    "bytes_read": 1048576,
+    "templates": 0,
+    "output_bytes": {
+      "bt": 929,
+      "ggml": 270,
+      "go": 8515,
+      "gguf-dump": 7543
+    }
+  },
+  "qwen": {
+    "version": 3,
+    "metadata_count": 26,
+    "tensor_count": 291,
+    "data_offset": 5947744,
+    "alignment": 32,
+    "expected_size": 491400032,
+    "file_type": 15,
+    "histogram": {
+      "F32": [
+        121,
+        286208
+      ],
+      "Q5_0": [
+        133,
+        266742784
+      ],
+      "Q8_0": [
+        13,
+        146105344
+      ],
+      "Q4_K": [
+        12,
+        29417472
+      ],
+      "Q6_K": [
+        12,
+        42900480
+      ]
+    },
+    "bytes_read": 8388608,
+    "templates": 1,
+    "output_bytes": {
+      "bt": 1181,
+      "ggml": 484,
+      "go": 39939,
+      "gguf-dump": 32651
+    }
+  },
+  "hash": {
+    "sha256": "74a4da8c9fdbcd15bd1f6d01d621410d31c6fc00986f5eb687824e7b93d7a9db",
+    "bytes_read": 491400032,
+    "output_bytes": {
+      "bt": 1367,
+      "openssl": 128
+    }
+  },
+  "start": {
+    "scope": "startup only",
+    "output_bytes": {
+      "bt": 19,
+      "py-start": 0,
+      "py-import": 0
+    }
+  },
+  "other-pe": {
+    "scope": "context only",
+    "capa_rule_count": 4,
+    "output_bytes": {
+      "bt": 3245,
+      "llvm": 7500,
+      "capa": 33181
+    }
+  },
+  "audit-small": {
+    "scope": "context only",
+    "reported_bytes": 727132,
+    "checks": 4,
+    "output_bytes": {
+      "bt": 929,
+      "modelaudit": 66613
+    }
+  },
+  "audit-qwen": {
+    "scope": "context only",
+    "reported_bytes": 491400032,
+    "checks": 5,
+    "output_bytes": {
+      "bt": 1181,
+      "modelaudit": 115022
+    }
+  },
+  "stories-local": {
+    "version": 3,
+    "metadata_count": 20,
+    "tensor_count": 57,
+    "data_offset": 727136,
+    "alignment": 32,
+    "expected_size": 19077344,
+    "file_type": 2,
+    "histogram": {
+      "F32": [
+        13,
+        14976
+      ],
+      "Q4_0": [
+        43,
+        8543232
+      ],
+      "Q8_0": [
+        1,
+        9792000
+      ]
+    },
+    "bytes_read": 1048576,
+    "templates": 0,
+    "http": {
+      "bt": [
+        {
+          "method": "GET",
+          "first": 0,
+          "last": 65535,
+          "bytes": 65536,
+          "if_range": false
+        },
+        {
+          "method": "GET",
+          "first": 65536,
+          "last": 1048575,
+          "bytes": 983040,
+          "if_range": true
+        }
+      ],
+      "go": [
+        {
+          "method": "HEAD",
+          "first": 0,
+          "last": 19077343,
+          "bytes": 0,
+          "if_range": false
+        },
+        {
+          "method": "GET",
+          "first": 0,
+          "last": 4194303,
+          "bytes": 4194304,
+          "if_range": false
+        }
+      ]
+    },
+    "output_bytes": {
+      "bt": 1048,
+      "go": 8515
+    }
+  },
+  "stories-delay": {
+    "version": 3,
+    "metadata_count": 20,
+    "tensor_count": 57,
+    "data_offset": 727136,
+    "alignment": 32,
+    "expected_size": 19077344,
+    "file_type": 2,
+    "histogram": {
+      "F32": [
+        13,
+        14976
+      ],
+      "Q4_0": [
+        43,
+        8543232
+      ],
+      "Q8_0": [
+        1,
+        9792000
+      ]
+    },
+    "bytes_read": 1048576,
+    "templates": 0,
+    "http": {
+      "bt": [
+        {
+          "method": "GET",
+          "first": 0,
+          "last": 65535,
+          "bytes": 65536,
+          "if_range": false
+        },
+        {
+          "method": "GET",
+          "first": 65536,
+          "last": 1048575,
+          "bytes": 983040,
+          "if_range": true
+        }
+      ],
+      "go": [
+        {
+          "method": "HEAD",
+          "first": 0,
+          "last": 19077343,
+          "bytes": 0,
+          "if_range": false
+        },
+        {
+          "method": "GET",
+          "first": 0,
+          "last": 4194303,
+          "bytes": 4194304,
+          "if_range": false
+        }
+      ]
+    },
+    "output_bytes": {
+      "bt": 1048,
+      "go": 8515
+    }
+  },
+  "stories-paced": {
+    "version": 3,
+    "metadata_count": 20,
+    "tensor_count": 57,
+    "data_offset": 727136,
+    "alignment": 32,
+    "expected_size": 19077344,
+    "file_type": 2,
+    "histogram": {
+      "F32": [
+        13,
+        14976
+      ],
+      "Q4_0": [
+        43,
+        8543232
+      ],
+      "Q8_0": [
+        1,
+        9792000
+      ]
+    },
+    "bytes_read": 1048576,
+    "templates": 0,
+    "http": {
+      "bt": [
+        {
+          "method": "GET",
+          "first": 0,
+          "last": 65535,
+          "bytes": 65536,
+          "if_range": false
+        },
+        {
+          "method": "GET",
+          "first": 65536,
+          "last": 1048575,
+          "bytes": 983040,
+          "if_range": true
+        }
+      ],
+      "go": [
+        {
+          "method": "HEAD",
+          "first": 0,
+          "last": 19077343,
+          "bytes": 0,
+          "if_range": false
+        },
+        {
+          "method": "GET",
+          "first": 0,
+          "last": 4194303,
+          "bytes": 4194304,
+          "if_range": false
+        }
+      ]
+    },
+    "output_bytes": {
+      "bt": 1048,
+      "go": 8515
+    }
+  },
+  "qwen-local": {
+    "version": 3,
+    "metadata_count": 26,
+    "tensor_count": 291,
+    "data_offset": 5947744,
+    "alignment": 32,
+    "expected_size": 491400032,
+    "file_type": 15,
+    "histogram": {
+      "F32": [
+        121,
+        286208
+      ],
+      "Q5_0": [
+        133,
+        266742784
+      ],
+      "Q8_0": [
+        13,
+        146105344
+      ],
+      "Q4_K": [
+        12,
+        29417472
+      ],
+      "Q6_K": [
+        12,
+        42900480
+      ]
+    },
+    "bytes_read": 8388608,
+    "templates": 1,
+    "http": {
+      "bt": [
+        {
+          "method": "GET",
+          "first": 0,
+          "last": 65535,
+          "bytes": 65536,
+          "if_range": false
+        },
+        {
+          "method": "GET",
+          "first": 65536,
+          "last": 1048575,
+          "bytes": 983040,
+          "if_range": true
+        },
+        {
+          "method": "GET",
+          "first": 1048576,
+          "last": 4194303,
+          "bytes": 3145728,
+          "if_range": true
+        },
+        {
+          "method": "GET",
+          "first": 4194304,
+          "last": 8388607,
+          "bytes": 4194304,
+          "if_range": true
+        }
+      ],
+      "go": [
+        {
+          "method": "HEAD",
+          "first": 0,
+          "last": 491400031,
+          "bytes": 0,
+          "if_range": false
+        },
+        {
+          "method": "GET",
+          "first": 0,
+          "last": 4194303,
+          "bytes": 4194304,
+          "if_range": false
+        },
+        {
+          "method": "GET",
+          "first": 4194307,
+          "last": 8388610,
+          "bytes": 4194304,
+          "if_range": false
+        }
+      ]
+    },
+    "output_bytes": {
+      "bt": 1287,
+      "go": 39939
+    }
+  },
+  "qwen-delay": {
+    "version": 3,
+    "metadata_count": 26,
+    "tensor_count": 291,
+    "data_offset": 5947744,
+    "alignment": 32,
+    "expected_size": 491400032,
+    "file_type": 15,
+    "histogram": {
+      "F32": [
+        121,
+        286208
+      ],
+      "Q5_0": [
+        133,
+        266742784
+      ],
+      "Q8_0": [
+        13,
+        146105344
+      ],
+      "Q4_K": [
+        12,
+        29417472
+      ],
+      "Q6_K": [
+        12,
+        42900480
+      ]
+    },
+    "bytes_read": 8388608,
+    "templates": 1,
+    "http": {
+      "bt": [
+        {
+          "method": "GET",
+          "first": 0,
+          "last": 65535,
+          "bytes": 65536,
+          "if_range": false
+        },
+        {
+          "method": "GET",
+          "first": 65536,
+          "last": 1048575,
+          "bytes": 983040,
+          "if_range": true
+        },
+        {
+          "method": "GET",
+          "first": 1048576,
+          "last": 4194303,
+          "bytes": 3145728,
+          "if_range": true
+        },
+        {
+          "method": "GET",
+          "first": 4194304,
+          "last": 8388607,
+          "bytes": 4194304,
+          "if_range": true
+        }
+      ],
+      "go": [
+        {
+          "method": "HEAD",
+          "first": 0,
+          "last": 491400031,
+          "bytes": 0,
+          "if_range": false
+        },
+        {
+          "method": "GET",
+          "first": 0,
+          "last": 4194303,
+          "bytes": 4194304,
+          "if_range": false
+        },
+        {
+          "method": "GET",
+          "first": 4194307,
+          "last": 8388610,
+          "bytes": 4194304,
+          "if_range": false
+        }
+      ]
+    },
+    "output_bytes": {
+      "bt": 1287,
+      "go": 39939
+    }
+  },
+  "qwen-paced": {
+    "version": 3,
+    "metadata_count": 26,
+    "tensor_count": 291,
+    "data_offset": 5947744,
+    "alignment": 32,
+    "expected_size": 491400032,
+    "file_type": 15,
+    "histogram": {
+      "F32": [
+        121,
+        286208
+      ],
+      "Q5_0": [
+        133,
+        266742784
+      ],
+      "Q8_0": [
+        13,
+        146105344
+      ],
+      "Q4_K": [
+        12,
+        29417472
+      ],
+      "Q6_K": [
+        12,
+        42900480
+      ]
+    },
+    "bytes_read": 8388608,
+    "templates": 1,
+    "http": {
+      "bt": [
+        {
+          "method": "GET",
+          "first": 0,
+          "last": 65535,
+          "bytes": 65536,
+          "if_range": false
+        },
+        {
+          "method": "GET",
+          "first": 65536,
+          "last": 1048575,
+          "bytes": 983040,
+          "if_range": true
+        },
+        {
+          "method": "GET",
+          "first": 1048576,
+          "last": 4194303,
+          "bytes": 3145728,
+          "if_range": true
+        },
+        {
+          "method": "GET",
+          "first": 4194304,
+          "last": 8388607,
+          "bytes": 4194304,
+          "if_range": true
+        }
+      ],
+      "go": [
+        {
+          "method": "HEAD",
+          "first": 0,
+          "last": 491400031,
+          "bytes": 0,
+          "if_range": false
+        },
+        {
+          "method": "GET",
+          "first": 0,
+          "last": 4194303,
+          "bytes": 4194304,
+          "if_range": false
+        },
+        {
+          "method": "GET",
+          "first": 4194307,
+          "last": 8388610,
+          "bytes": 4194304,
+          "if_range": false
+        }
+      ]
+    },
+    "output_bytes": {
+      "bt": 1287,
+      "go": 39939
+    }
+  }
+}

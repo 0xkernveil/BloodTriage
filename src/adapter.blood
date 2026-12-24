@@ -1,0 +1,78 @@
+namespace triage
+
+@derive(std.Json)
+priv struct AdapterInfo {
+    priv peft_type: Option<str> = .None
+    priv base_model: Option<str> = .None
+    priv revision: Option<str> = .None
+    priv pinned: bool = false
+}
+
+priv fn adapter_weight(name: str, media: str = "") -> bool {
+    if !media.is_empty() { return media == "application/vnd.ollama.image.adapter" }
+    let leaf = std.text.ascii_lower_str(std.path.file_name(name) ?? "")
+    (leaf.starts_with("adapter_model.") || leaf.starts_with("adapter_model-") ||
+        leaf.starts_with("pytorch_lora_weights.")) && weight_asset(asset_kind(leaf))
+}
+
+priv fn config_architectures(mut r: Report, root: std.json.Cursor) fails { std.json.Bad } {
+    if root.get_field("architectures")? is .Some(items) && items.kind()? == .Array {
+        while items.next_elem()? is .Some(v) {
+            if r.architectures.len() >= 16 { break }
+            if v.kind()? == .Str {
+                let name = v.as_str()?
+                if safe_component(name) && !r.architectures.contains(name) { r.architectures.push(move name) }
+            }
+        }
+    }
+    if r.architectures.is_empty() && root.get_field("model_type")? is .Some(v) && v.kind()? == .Str {
+        let name = v.as_str()?
+        if safe_component(name) { r.architectures.push(move name) }
+    }
+}
+
+priv fn adapter_base(name: str) -> bool {
+    if name.len() > 257 { return false }
+    let parts = name.split("/")
+    (parts.len() == 1 || parts.len() == 2) && safe_component(parts[0]) &&
+        (parts.len() == 1 || safe_component(parts[1]))
+}
+
+// Only compact repository IDs and revisions can enter the report. An absolute
+// training path, a URL with userinfo or a query can hold private information.
+priv fn inspect_adapter(mut r: Report, root: std.json.Cursor) fails { std.json.Bad } {
+    let a = AdapterInfo {}
+    if root.opt_str("peft_type")? is .Some(name) && safe_component(name) { a.peft_type = .Some(name.clone()) }
+    if root.opt_str("base_model_name_or_path")? is .Some(base) && !base.is_empty() {
+        r.fingerprint("peft.base_model", base)
+        if adapter_base(base) { a.base_model = .Some(base.clone()) }
+        else {
+            r.note("peft.external_base", "warning", "Adapter base is a path, URL or nonstandard ID. No reference was followed")
+        }
+    } else {
+        r.note("peft.missing_base", "info", "Adapter has no declared base model. Confirm provenance separately")
+    }
+    if root.opt_str("revision")? is .Some(rev) && !rev.is_empty() {
+        r.fingerprint("peft.revision", rev)
+        if safe_component(rev) { a.revision = .Some(rev.clone()) }
+        else if !safe_relative(rev) || rev.contains("?") || rev.contains("#") {
+            r.note("peft.revision", "warning", "Ambiguous base revision. Check the original adapter configuration")
+        }
+        a.pinned = a.base_model.is_some() && (hex_string(rev, 40) || hex_string(rev, 64))
+    }
+    if !a.pinned && a.base_model.is_some() {
+        r.note("peft.unpinned_base", "info", "Base model has no immutable commit ID in this adapter config")
+    }
+    if root.get_field("auto_mapping")? is .Some(mapping) && mapping.kind()? != .Null {
+        let parent = mapping.opt_str("parent_library")?
+        r.fingerprint("peft.auto_mapping", mapping.raw()?)
+        if parent is .Some(lib) {
+            if lib != "transformers" && !lib.starts_with("transformers.") &&
+                lib != "torch" && !lib.starts_with("torch.") && lib != "peft" && !lib.starts_with("peft.") {
+                r.note("peft.external_library", "warning", "Adapter auto_mapping selects a nonstandard parent library. Review its origin")
+            }
+        }
+    }
+    r.adapter = .Some(move a)
+    r.note("peft.adapter", "info", "PEFT adapter configuration. Base model references were not resolved")
+}

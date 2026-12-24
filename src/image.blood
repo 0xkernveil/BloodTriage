@@ -1,0 +1,126 @@
+namespace triage
+
+priv const MAX_SECTIONS: u64 = 4096
+priv const MAX_SYMBOLS: u64 = 1000000
+priv const MAX_IMPORTS: u64 = 32768
+priv const MAX_NAME: u64 = 2048
+
+// Track aggregate work separately from per-slice bounds. Repeated overlapping
+// sections cannot make the entropy pass rescan a large image thousands of times.
+priv struct Work {
+    priv section_bytes: u64
+    priv name_bytes: u64 = 4194304
+    priv symbols: u64 = MAX_SYMBOLS
+    priv sections: u64 = MAX_SECTIONS
+    priv imports: u64 = MAX_IMPORTS
+    priv isa: Isa = Isa {}
+}
+
+priv fn c_name(table: [u8], at: u64) -> Option<str> {
+    if at >= table.len() { return .None }
+    let limit = at + std.num.min(table.len() - at, MAX_NAME + 1)
+    let end = std.bytes.find_byte(table, at, limit, 0)
+    if end == limit { return .None }
+    .Some(std.text.from_utf8_lossy(table[at..end]))
+}
+
+priv fn permissions(read: bool, write: bool, exec: bool) -> str {
+    let p = if read { "r" } else { "-" }
+    p.push(if write { "w" } else { "-" })
+    p.push(if exec { "x" } else { "-" })
+    p
+}
+
+priv fn add_import(mut r: Report, mut image: Image, mut work: Work, name: str, library: str) -> bool {
+    if name.is_empty() { return true }
+    let item = if library.is_empty() { name.clone() } else { "$library!$name" }
+    if work.imports == 0 || item.len() > work.name_bytes {
+        r.error("limit.imports", "Import count or combined name length exceeds the scan budget")
+        return false
+    }
+    work.imports -= 1
+    work.name_bytes -= item.len()
+    let sym = if name.starts_with("_") { name[1..name.len()].clone() } else { name.clone() }
+    match std.text.ascii_lower_str(sym) {
+        "writeprocessmemory" | "createremotethread" | "createremotethreadex" |
+        "virtualallocex" | "ntwritevirtualmemory" | "ptrace" | "process_vm_writev" |
+        "task_for_pid" | "mach_vm_write" | "memfd_create" => {
+            r.note("binary.sensitive_import", "warning", "${image.arch} imports $item")
+        },
+        "dlopen" | "dlsym" | "mprotect" | "virtualprotect" | "loadlibrarya" |
+        "loadlibraryw" | "getprocaddress" | "system" | "popen" | "execve" => {
+            r.note("binary.runtime_import", "info", "${image.arch} imports $item")
+        },
+        _ => (),
+    }
+    image.imports.push(move item)
+    true
+}
+
+priv fn isa_label(kind: binfmt.IsaKind) -> str {
+    match kind {
+        .Vex => "VEX", .Evex => "EVEX", .Bmi1 => "BMI1", .Bmi2 => "BMI2",
+        .Fma => "FMA", .Tzcnt => "TZCNT", .Lzcnt => "LZCNT", .Popcnt => "POPCNT",
+        .Movbe => "MOVBE", .Crc32 => "CRC32", .Sse3 => "SSE3", .Ssse3 => "SSSE3",
+        .Sse41 => "SSE4.1", .Sse42 => "SSE4.2", .LegacyExt => "legacy-extension",
+    }
+}
+
+priv fn gather_isa(mut isa: Isa, code: [u8]) {
+    let take = std.num.min(code.len(), MIB - isa.bytes_scanned)
+    if take < code.len() { isa.limited = true }
+    if take == 0 { return }
+    let scan = binfmt.scan_x86_64(code[0..take])
+    isa.bytes_scanned += take
+    isa.instructions += scan.instructions
+    isa.undecodable += scan.undecodable
+    // Keep distinct ISA families instead of an unbounded per-instruction listing.
+    let known: Vec<binfmt.IsaKind> = []
+    for hit in scan.hits {
+        if !known.contains(hit.kind) {
+            known.push(hit.kind)
+            let label = isa_label(hit.kind)
+            if !isa.extensions.contains(label) { isa.extensions.push(move label) }
+        }
+    }
+}
+
+priv fn section(mut r: Report, mut image: Image, mut work: Work, b: [u8],
+    name: str, at: u64, size: u64, stored: u64, perms: str, scan_code: bool) -> bool {
+    if stored > 0 && !fits(b, at, stored) {
+        r.invalid("binary.section_bounds", "Section $name exceeds the file at offset $at ($stored bytes)")
+        return false
+    }
+    if stored > work.section_bytes {
+        r.error("limit.section_bytes", "Excessive overlapping section ranges")
+        return false
+    }
+    work.section_bytes -= stored
+    let pos = if stored == 0 { 0u64 } else { at }
+    let bytes = b[pos..pos + stored]
+    let h = entropy(bytes)
+    if stored >= 4096 && h >= 7.5 {
+        let level = if perms.ends_with("x") { "warning" } else { "info" }
+        r.note("binary.high_entropy", level, "${image.arch} section $name has $h bits per byte")
+    }
+    if perms.ends_with("wx") {
+        r.note("binary.writable_code", "warning", "${image.arch} section $name is writable and executable")
+    }
+    if scan_code && image.arch.starts_with("x86_64") { gather_isa(mut work.isa, bytes) }
+    image.sections.push(Section {
+        name: name.clone(), offset: at, size: size, file_size: stored, permissions: perms.clone(), entropy: h
+    })
+    true
+}
+
+priv fn finish_image(mut r: Report, move img: Image, mut work: Work, opts: Options) {
+    img.imports.sort()
+    img.imports.dedup()
+    img.libraries.sort()
+    img.libraries.dedup()
+    if opts.x86 && img.arch.starts_with("x86_64") {
+        work.isa.extensions.sort()
+        img.x86 = .Some(std.mem.replace(mut work.isa, Isa {}))
+    }
+    r.images.push(move img)
+}

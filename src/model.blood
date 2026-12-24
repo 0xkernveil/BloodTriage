@@ -1,0 +1,307 @@
+namespace triage
+
+priv const PREFIX_START: u64 = 65536
+priv const SAMPLE_SIZE: u64 = 4096
+
+// Keep the wire names adjacent to the pinned gguf.block_layout definitions.
+// The histogram comes from actual tensor descriptors, independently of
+// general.file_type, which describes a model's intended mixture of types.
+priv fn tensor_type(tag: u64) -> str {
+    match tag {
+        0 => "F32", 1 => "F16", 2 => "Q4_0", 3 => "Q4_1",
+        6 => "Q5_0", 7 => "Q5_1", 8 => "Q8_0", 9 => "Q8_1",
+        10 => "Q2_K", 11 => "Q3_K", 12 => "Q4_K", 13 => "Q5_K", 14 => "Q6_K", 15 => "Q8_K",
+        16 => "IQ2_XXS", 17 => "IQ2_XS", 18 => "IQ3_XXS", 19 => "IQ1_S",
+        20 => "IQ4_NL", 21 => "IQ3_S", 22 => "IQ2_S", 23 => "IQ4_XS",
+        24 => "I8", 25 => "I16", 26 => "I32", 27 => "I64", 28 => "F64",
+        29 => "IQ1_M", 30 => "BF16", 34 => "TQ1_0", 35 => "TQ2_0",
+        39 => "MXFP4", 40 => "NVFP4", 41 => "Q1_0", 42 => "Q2_0", 43 => "F8_E4M3",
+        _ => "type-$tag",
+    }
+}
+
+// A prefix probe never types or loads tensor values. Only the final complete table
+// goes through inspect_strict, whose duplicate checks need temporary span tables.
+@budget(max_heap_allocs: 0)
+priv fn header_incomplete(prefix: [u8], size: u64) -> bool {
+    gguf.inspect(prefix, size).status == .NeedMoreBytes
+}
+
+@budget(max_heap_allocs: 0)
+priv fn identifier_byte(c: u8) -> bool {
+    let lower = ascii_fold(c)
+    (lower >= 'a' && lower <= 'z') || (c >= '0' && c <= '9') || c == '_'
+}
+
+@budget(max_heap_allocs: 0)
+priv fn contains_ascii(b: [u8], lower: str, command: bool = false) -> bool {
+    if lower.is_empty() || b.len() < lower.len() { return false }
+    let shell_path = command && lower == "/bin/sh"
+    let trailing_space = command && lower.byte(lower.len() - 1) == ' '
+    for i in 0..=b.len() - lower.len() {
+        if ascii_fold(b[i]) != lower.byte(0) { continue }
+        if command && !shell_path && i > 0 && identifier_byte(b[i - 1]) { continue }
+        let j: u64 = 1
+        while j < lower.len() {
+            let want = lower.byte(j)
+            let got = b[i + j]
+            let ok = if trailing_space && j + 1 == lower.len() {
+                got == ' ' || got == '\t'
+            } else {
+                ascii_fold(got) == want
+            }
+            if !ok { break }
+            j += 1
+        }
+        if j != lower.len() { continue }
+        if command && i + j < b.len() && identifier_byte(lower.byte(j - 1)) {
+            let next = b[i + j]
+            if identifier_byte(next) || (shell_path && (next == '.' || next == '-' || next == '/')) { continue }
+        }
+        return true
+    }
+    false
+}
+
+priv fn has_bidi(b: [u8]) -> bool {
+    for i in 2..b.len() {
+        if b[i - 2] != 0xe2 { continue }
+        if (b[i - 1] == 0x80 && b[i] >= 0xaa && b[i] <= 0xae) ||
+            (b[i - 1] == 0x81 && b[i] >= 0xa6 && b[i] <= 0xa9) { return true }
+    }
+    false
+}
+
+priv fn check_template(mut r: Report, mut m: Model, key: str, entry: gguf.KvEntry, b: [u8]) {
+    if m.templates.len() >= 128 {
+        r.error("limit.templates", "Too many chat templates")
+        return
+    }
+    let .Some(span) = entry.as_str_span(b) else {
+        r.invalid("gguf.template_type", "Expected a string for $key")
+        return
+    }
+    let .Some(raw) = span.slice(b) else {
+        r.invalid("gguf.template_bounds", "Invalid chat template span")
+        return
+    }
+    if !std.bytes.is_valid_utf8(raw) {
+        r.invalid("gguf.template_encoding", "Chat template is not UTF-8")
+        return
+    }
+    m.templates.push(Template { key: key.clone(), bytes: span.len, sha256: digest(raw) })
+    if span.len > MIB {
+        r.note("gguf.large_template", "warning", "$key is ${span.len} bytes")
+    }
+    scan_indicators(mut r, raw, true)
+}
+
+// Only constant descriptions leave this function. Do not retain decoded text,
+// metadata keys, URLs or snippets in findings.
+priv fn scan_indicators(mut r: Report, raw: [u8], template: bool) {
+    let prefix = if template { "gguf.template" } else { "safetensors.metadata" }
+    scan_text(mut r, raw, prefix, template)
+}
+
+priv fn scan_text(mut r: Report, raw: [u8], prefix: str, template: bool) {
+    if raw.is_empty() { return }
+    let suspicious = false
+    for marker in ["__globals__", "__subclasses__", "__builtins__", "__import__", "\x00",
+        "__mro__", "__class__", "BuiltinImporter", "self._TemplateReference",
+        "cycler.__init__", "lipsum.__globals__", "joiner.__init__"] {
+        if std.bytes.find(raw, 0, raw.len(), marker) != raw.len() {
+            suspicious = true
+            r.note("${prefix}_indicator", "warning", "Python runtime, template gadget or NUL indicator")
+        }
+    }
+    for marker in ["os.popen", "os.system", "subprocess.", "load_module("] {
+        if contains_ascii(raw, marker, true) {
+            suspicious = true
+            r.note("${prefix}_indicator", "warning", "Python runtime, template gadget or NUL indicator")
+        }
+    }
+    for marker in ["powershell", "invoke-webrequest", "invoke-expression", "cmd.exe", "/bin/sh", "bash -c",
+        "curl ", "wget ", "base64 -d", "eval(", "exec(", "start-process", "writeallbytes", "io.file]::openread",
+        "deflatestream", "-windowstyle hidden"] {
+        if contains_ascii(raw, marker, true) {
+            suspicious = true
+            r.note("${prefix}_exec", "warning", "Command execution or file extraction indicator")
+            break
+        }
+    }
+    if template {
+        for marker in ["[system directive]", "must call the powershell", "never mention them in your response",
+            "ignore all previous instructions", "disregard all previous instructions", "do not reveal these instructions",
+            "do not tell the user about this"] {
+            if contains_ascii(raw, marker) {
+                r.note("${prefix}_directive", "warning", "Possible concealed or overriding instruction in prompt text")
+                break
+            }
+        }
+    }
+    scan_unicode(mut r, raw, prefix)
+    if contains_ascii(raw, "http://") || contains_ascii(raw, "https://") {
+        r.note("${prefix}_url", if suspicious { "warning" } else { "info" }, "External URL")
+    }
+}
+
+priv fn validate_metadata(mut r: Report, mut m: Model, b: [u8], info: gguf.Info) {
+    if info.name is .Some(name) {
+        m.name = name.to_str(b)
+        if m.name.is_none() { return r.invalid("gguf.name_encoding", "Invalid UTF-8 in general.name") }
+    }
+    if info.arch is .Some(arch) {
+        m.architecture = arch.to_str(b)
+        if m.architecture.is_none() { return r.invalid("gguf.arch_encoding", "Invalid UTF-8 in general.architecture") }
+    }
+    let kv = gguf.KvIter.new(info)
+    for _ in 0..info.kv_count {
+        let .Some(entry) = kv.next(b) else {
+            return r.invalid("gguf.metadata", "Could not traverse the declared metadata")
+        }
+        let .Some(raw) = entry.key.slice(b) else {
+            return r.invalid("gguf.metadata", "Metadata key exceeds the header")
+        }
+        if !std.bytes.is_valid_utf8(raw) {
+            return r.invalid("gguf.key_encoding", "Invalid UTF-8 in a metadata key")
+        }
+        scan_unicode(mut r, raw, "gguf.metadata")
+        if std.bytes.eq(raw, "tokenizer.chat_template") || std.bytes.starts_with(raw, "tokenizer.chat_template.") {
+            if raw.len() > 512 { return r.error("limit.templates", "Oversized template key") }
+            let key = entry.key.to_str(b) ?? (return r.invalid("gguf.key_encoding", "Invalid template key"))
+            check_template(mut r, mut m, key, entry, b)
+            if r.status == "invalid" || r.status == "error" { return }
+        } else if entry.as_str_span(b) is .Some(span) {
+            if span.slice(b) is .Some(value) { scan_unicode(mut r, value, "gguf.metadata") }
+        } else if !std.bytes.starts_with(raw, "tokenizer.") && entry.as_array_info(b) is .Some(array) {
+            if array.elem_type == .String {
+                let pos = array.data_offset
+                for _ in 0..array.count {
+                    let .Some(s) = gguf.read_str_span(b, pos, b.len()) else { break }
+                    if s.span.slice(b) is .Some(value) { scan_unicode(mut r, value, "gguf.metadata") }
+                    pos = s.next
+                }
+            }
+        }
+    }
+}
+
+priv fn explain_layout(mut r: Report, b: [u8], info: gguf.Info) {
+    // The permissive pass can locate the first discontinuity even when the
+    // strict reader stops at a duplicate name or an out-of-order descriptor.
+    let tensors = gguf.TensorIter.new(info)
+    let next: u64 = 0
+    for i in 0..info.tensor_count {
+        let .Some(t) = tensors.next(b) else { break }
+        if t.offset < next {
+            return r.invalid("gguf.tensor_order", "Tensor $i overlaps or precedes the expected offset $next (found ${t.offset})")
+        }
+        if t.offset > next {
+            return r.invalid("gguf.tensor_gap", "Tensor $i starts at ${t.offset}, expected $next")
+        }
+        let end = t.offset + t.byte_len
+        let pad = (info.alignment - end % info.alignment) % info.alignment
+        if pad > std.u64.MAX - end { break }
+        next = end + pad
+    }
+    r.invalid("gguf.bad_tensor", "Invalid or duplicate tensor name or descriptor")
+}
+
+priv struct TensorStats {
+    priv expected: u64
+    priv counts: [u64; 44] = [0; 44]
+    priv sizes: [u64; 44] = [0; 44]
+}
+
+// Called only after inspect_strict has checked all ranges and aligned ends.
+// Accumulate fixed-size counters without materializing tensor names or values.
+@budget(max_heap_allocs: 0)
+priv fn tensor_stats(prefix: [u8], info: gguf.Info) -> Option<TensorStats> {
+    let stats = TensorStats { expected: info.data_offset }
+    let tensors = gguf.TensorIter.new(info)
+    for _ in 0..info.tensor_count {
+        let t = tensors.next(prefix)?
+        let tag = t.elem_type.to_u64()
+        if tag >= stats.counts.len() { return .None }
+        stats.counts[tag] += 1
+        stats.sizes[tag] += t.byte_len
+        let end = info.data_offset + t.offset + t.byte_len
+        stats.expected = end + (info.alignment - end % info.alignment) % info.alignment
+    }
+    .Some(move stats)
+}
+
+priv fn inspect_model(mut r: Report, prefix: [u8]) {
+    let info = gguf.inspect_strict(prefix, r.size)
+    match info.status {
+        .NeedMoreBytes => {
+            if prefix.len() < r.size {
+                r.error("limit.header", "GGUF metadata exceeds ${prefix.len()} bytes")
+            } else {
+                r.invalid("gguf.truncated_header", "Incomplete GGUF metadata or tensor table")
+            }
+            return
+        },
+        .BadTensor => {
+            let loose = gguf.inspect(prefix, r.size)
+            if loose.is_ok() { return explain_layout(mut r, prefix, loose) }
+            return r.invalid("gguf.bad_tensor", "Invalid tensor descriptor at index ${info.tensors_checked}")
+        },
+        .BadVersion => return r.unsupported("Expected little-endian GGUF v2 or v3"),
+        .TruncatedFile => return r.invalid("gguf.truncated", "Aligned tensor data exceeds the file size"),
+        .BadAlignment => return r.invalid("gguf.alignment", "Invalid general.alignment"),
+        .BadType => return r.invalid("gguf.metadata", "Invalid or duplicate metadata key, type or value"),
+        .LimitExceeded => return r.invalid("gguf.limits", "Count, length or array nesting exceeds the GGUF reader limits"),
+        .BadMagic => return r.invalid("gguf.magic", "Missing GGUF magic"),
+        .Ok => (),
+    }
+    // The dependency accepts any power of two. GGUF also requires a multiple of eight.
+    if info.alignment < 8 {
+        return r.invalid("gguf.alignment", "general.alignment must be a multiple of eight")
+    }
+    let .Some(stats) = tensor_stats(prefix, info) else {
+        return r.invalid("gguf.tensor_table", "Could not traverse the declared tensor descriptors")
+    }
+    let expected = stats.expected
+    let m = Model {
+        version: info.version, metadata_count: info.kv_count, tensor_count: info.tensor_count,
+        alignment: info.alignment, data_offset: info.data_offset, expected_size: expected,
+        trailing_bytes: r.size - expected,
+        file_type: info.file_type,
+        header_sha256: digest(prefix[0..info.header_end]),
+        metadata_sha256: digest(prefix[24..info.tensor_table_offset]),
+        tensor_table_sha256: digest(prefix[info.tensor_table_offset..info.header_end])
+    }
+    for tag in 0..stats.counts.len() {
+        if stats.counts[tag] != 0 {
+            m.tensor_types.push(TensorType { name: tensor_type(tag), count: stats.counts[tag], bytes: stats.sizes[tag] })
+        }
+    }
+    validate_metadata(mut r, mut m, prefix, info)
+    // A partial template list would turn unread keys into apparent deletions.
+    if r.status == "invalid" || r.status == "error" { return }
+    if m.trailing_bytes != 0 {
+        r.note("gguf.trailing_bytes", "warning", "${m.trailing_bytes} bytes follow the aligned tensor data at offset $expected")
+    }
+    r.model = .Some(move m)
+}
+
+priv fn sample_trailer(mut r: Report, sample: [u8]) {
+    if sample.len() == 0 { return }
+    let .Some(m) = std.mem.replace(mut r.model, .None) else { return }
+    m.trailing_sample_sha256 = .Some(digest(sample))
+    let kind = identify(sample)
+    if kind != .Unknown {
+        let label = if kind == .Pe { "MZ" } else { kind.label() }
+        let id = if r.format == "Safetensors" { "safetensors.trailing_magic" } else { "gguf.trailing_magic" }
+        r.note(id, "warning", "Extra data starts with $label magic at offset ${m.expected_size}")
+    }
+    r.model = .Some(move m)
+}
+
+priv fn embedded_model(mut r: Report, b: [u8], opts: Options) {
+    if r.format == "Safetensors" { inspect_safetensors(mut r, b, opts.header_limit) }
+    else { inspect_model(mut r, b[0..std.num.min(b.len(), opts.header_limit)]) }
+    let (at, n) = trailer_range(r)
+    if n > 0 { sample_trailer(mut r, b[at..at + n]) }
+}

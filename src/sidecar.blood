@@ -1,0 +1,259 @@
+namespace triage
+
+// Only explicit model scans interpret ancillary files. No field in a config,
+// template, index, script or pickle can initiate a request or open another file.
+priv const TEXT_LIMIT: u64 = 2097152
+@derive(Copy, Eq)
+priv enum Asset { Weights, Graph, Config, Template, System, Messages, Parameters, Index, Python, Script, Pickle, Native, Card, Modelfile, Keras, Npy, Npz, Unknown }
+
+priv fn weight_asset(kind: Asset) -> bool {
+    kind == .Weights || kind == .Graph || kind == .Pickle || kind == .Keras || kind == .Npy || kind == .Npz
+}
+
+priv fn lfs_pointer(b: [u8]) -> bool {
+    std.bytes.starts_with(b, b"version https://git-lfs.github.com/spec/v1\n") ||
+        std.bytes.starts_with(b, b"version https://git-lfs.github.com/spec/v1\r\n")
+}
+
+priv fn html_response(raw: [u8]) -> bool {
+    let start = if std.bytes.starts_with(raw, b"\xef\xbb\xbf") { 3u64 } else { 0u64 }
+    while start < raw.len() && std.bytes.is_space(raw[start]) { start += 1 }
+    for tag in ["<!doctype html", "<html"] {
+        if fits(raw, start, tag.len()) && contains_ascii(raw[start..start + tag.len()], tag) { return true }
+    }
+    false
+}
+
+priv fn asset_kind(path: str) -> Asset {
+    let name = std.text.ascii_lower_str(std.path.file_name(path) ?? "")
+    if name.ends_with(".gguf") || name.ends_with(".safetensors") { return .Weights }
+    if name.ends_with(".keras") { return .Keras }
+    if name.ends_with(".npy") { return .Npy }
+    if name.ends_with(".npz") { return .Npz }
+    if name.ends_with(".onnx") { return .Graph }
+    if name.ends_with(".safetensors.index.json") || name.ends_with(".bin.index.json") { return .Index }
+    // Training data lists (e.g. data_config.json) can have unrelated schemas.
+    if name == "config.json" || name == "chat_template.json" || name == "tokenizer_config.json" ||
+        name == "generation_config.json" || name == "processor_config.json" || name == "preprocessor_config.json" ||
+        name == "adapter_config.json" || name == "image_processor_config.json" ||
+        name == "feature_extractor_config.json" || name == "special_tokens_map.json" { return .Config }
+    if name.ends_with(".jinja") || name.ends_with(".jinja2") { return .Template }
+    if name == "system" || name == "system.txt" || name == "system_prompt.txt" ||
+        name == "system_prompt.md" || name == "system-prompt.txt" { return .System }
+    if name == "modelfile" || name.ends_with(".modelfile") { return .Modelfile }
+    if name == "readme.md" { return .Card }
+    if name.ends_with(".py") { return .Python }
+    if name.ends_with(".sh") || name.ends_with(".ps1") || name.ends_with(".cmd") || name.ends_with(".bat") { return .Script }
+    if name.ends_with(".pkl") || name.ends_with(".pickle") || name.ends_with(".pt") ||
+        name.ends_with(".pth") || name.ends_with(".bin") || name.ends_with(".ckpt") { return .Pickle }
+    if name.ends_with(".so") || name.ends_with(".dylib") || name.ends_with(".exe") || name.ends_with(".dll") { return .Native }
+    .Unknown
+}
+
+priv fn safe_relative(name: str) -> bool {
+    if name.is_empty() || name.len() > 4096 || name.contains("\\") || name.contains(":") ||
+        name.contains("%") || name.starts_with("/") { return false }
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        if c < 32 || c == 127 { return false }
+    }
+    for part in name.split("/") {
+        if part.is_empty() || part == "." || part == ".." { return false }
+    }
+    true
+}
+
+priv struct ModelDataError { priv message: str }
+
+// Reject duplicate decoded keys at every level, including different escape
+// spellings. Limit recursion independently of the library's parser limit.
+priv fn unique_json(c: std.json.Cursor, depth: u64) fails { std.json.Bad, ModelDataError } {
+    if depth > 32 { fail ModelDataError { message: "JSON nesting exceeds 32 levels" } }
+    let it = c
+    let kind = c.kind()?
+    if kind == .Object {
+        let keys: std.Set<str> = std.Set.new()
+        while it.next_field()? is .Some(f) {
+            if keys.len() >= 65536 || f.key_raw.len() > 24576 {
+                fail ModelDataError { message: "JSON object or key exceeds inspection limits" }
+            }
+            if !keys.insert(f.key_str()?) { fail ModelDataError { message: "Duplicate decoded JSON key" } }
+            unique_json(f.value, depth + 1)?
+        }
+    } else if kind == .Array {
+        while it.next_elem()? is .Some(item) { unique_json(item, depth + 1)? }
+    }
+}
+
+priv fn validate_document(raw: [u8]) fails { std.json.Bad, ModelDataError } {
+    if !std.bytes.is_valid_utf8(raw) { fail ModelDataError { message: "Invalid UTF-8" } }
+    let strict = std.json.Pull.with_surrogates(raw, .Reject)
+    strict.skip_value()?
+    if !strict.at_end() { fail ModelDataError { message: "Trailing data after JSON value" } }
+    unique_json(std.json.Cursor.new(raw), 0)?
+}
+
+pub fn Report.fingerprint(mut r: Report, key: str, raw: [u8]) {
+    r.fingerprints.push(Template { key: key.clone(), bytes: raw.len(), sha256: digest(raw) })
+}
+
+priv fn prompt_text(mut r: Report, raw: [u8]) {
+    scan_text(mut r, raw, "model.prompt", true)
+}
+
+// Transformers stores a single string, a map of template names, or an array
+// of objects with "name" and "template". Do not scan unrelated config strings.
+priv fn prompt_field(mut r: Report, field: std.json.Cursor) fails { std.json.Bad } {
+    let c = field
+    if c.kind()? == .Null { return }
+    if c.kind()? == .Array {
+        while c.next_elem()? is .Some(entry) {
+            if entry.get_field("name")? is .Some(name) && name.kind()? == .Str {
+                scan_unicode(mut r, name.as_str()?, "model.prompt")
+            }
+            prompt_text(mut r, entry.field("template")?.as_str()?)
+        }
+    } else if c.kind()? == .Object {
+        while c.next_field()? is .Some(f) {
+            scan_unicode(mut r, f.key_str()?, "model.prompt")
+            prompt_text(mut r, f.value.as_str()?)
+        }
+    } else { prompt_text(mut r, c.as_str()?) }
+}
+
+priv fn external_map(c: std.json.Cursor) -> bool fails { std.json.Bad } {
+    let it = c
+    match c.kind()? {
+        .Str => return c.as_str()?.contains("--"),
+        .Object => {
+            while it.next_field()? is .Some(f) { if external_map(f.value)? { return true } }
+        },
+        .Array => {
+            while it.next_elem()? is .Some(v) { if external_map(v)? { return true } }
+        },
+        _ => (),
+    }
+    false
+}
+
+priv fn inspect_config(mut r: Report, root: std.json.Cursor) fails { std.json.Bad } {
+    let c = root
+    while c.next_field()? is .Some(f) {
+        scan_unicode(mut r, f.key_str()?, "model.config")
+        if f.value.kind()? == .Null { continue }
+        let plain_prompt = (f.key_eq("system_prompt") || f.key_eq("default_system_prompt") ||
+            f.key_eq("system") || f.key_eq("prompt") || f.key_eq("template")) && f.value.kind()? == .Str
+        if !f.key_eq("chat_template") && !plain_prompt && !f.key_eq("added_tokens_decoder") {
+            config_unicode(mut r, f.value)?
+        }
+        if f.key_eq("chat_template") {
+            prompt_field(mut r, f.value)?
+            if f.value.kind()? == .Str { r.fingerprint("chat_template", f.value.as_str()?) }
+            else { r.fingerprint("chat_template", f.value.raw()?) }
+        } else if plain_prompt {
+            let text = f.value.as_str()?
+            prompt_text(mut r, text)
+            r.fingerprint(f.key_str()?, text)
+        } else if f.key_eq("auto_map") || f.key_eq("custom_pipelines") {
+            let code = f.value
+            let active = match code.kind()? {
+                .Object => code.next_field()?.is_some(),
+                .Array => code.next_elem()?.is_some(),
+                .Str => !code.as_str()?.is_empty(),
+                _ => {
+                    r.invalid("model.json", "Expected a loader mapping, list or class reference")
+                    false
+                },
+            }
+            if active {
+                let key = if f.key_eq("auto_map") { "auto_map" } else { "custom_pipelines" }
+                r.fingerprint(key, f.value.raw()?)
+                r.note("model.custom_code", "warning", "Custom loader mapping in $key. Review the code before enabling trust_remote_code")
+                if external_map(f.value)? {
+                    r.note("model.external_code", "warning", "Loader mapping references another repository. External code was not fetched")
+                }
+            }
+        } else if f.key_eq("trust_remote_code") && f.value.as_bool()? {
+            r.fingerprint("trust_remote_code", b"true")
+            r.note("model.trust_requested", "warning", "Config contains trust_remote_code=true. Whether code runs depends on the caller")
+        }
+    }
+}
+
+priv fn inspect_index(mut r: Report, root: std.json.Cursor, name: str, files: std.Set<str>)
+    fails { std.json.Bad, ModelDataError } {
+    let slash = std.bytes.rfind_byte(name, '/')
+    let dir = if slash is .Some(pos) { name[0..pos + 1].clone() } else { "" }
+    let entries = root.field("weight_map")?
+    let shards: std.Set<str> = std.Set.new()
+    let unsafe_paths: u64 = 0
+    let missing: u64 = 0
+    let wrong_type: u64 = 0
+    let safetensors = std.text.ascii_lower_str(name).ends_with(".safetensors.index.json")
+    while entries.next_field()? is .Some(f) {
+        let ref = f.value.as_str()?
+        if !safe_relative(ref) || ref.contains("?") || ref.contains("#") {
+            unsafe_paths += 1
+            continue
+        }
+        if !shards.insert(ref.clone()) { continue }
+        let lower = std.text.ascii_lower_str(ref)
+        if (safetensors && !lower.ends_with(".safetensors")) || (!safetensors && !lower.ends_with(".bin")) {
+            wrong_type += 1
+        }
+        if !files.is_empty() && !files.contains_str("$dir$ref") { missing += 1 }
+    }
+    if unsafe_paths > 0 { r.invalid("model.shard_path", "$unsafe_paths non-relative or ambiguous shard references. Refused to follow them") }
+    if wrong_type > 0 { r.invalid("model.shard_type", "$wrong_type shard names conflict with the index format") }
+    if missing > 0 { r.invalid("model.shard_missing", "$missing referenced shards absent from the file inventory") }
+    if shards.is_empty() && unsafe_paths == 0 { fail ModelDataError { message: "Empty weight_map" } }
+    if files.is_empty() { r.note("model.index_only", "info", "No directory inventory supplied. Shard presence was not checked") }
+}
+
+priv fn inspect_json_asset(mut r: Report, raw: [u8], kind: Asset, name: str, files: std.Set<str>)
+    fails { std.json.Bad, ModelDataError } {
+    validate_document(raw)?
+    let root = std.json.Cursor.new(raw)
+    if kind == .Index { return inspect_index(mut r, root, name, files)? }
+    if kind == .Messages {
+        while root.next_elem()? is .Some(m) { prompt_text(mut r, m.field("content")?.as_str()?) }
+    } else if kind == .Parameters {
+        if root.kind()? != .Object { fail ModelDataError { message: "Expected a JSON parameter object" } }
+        for key in ["system", "template"] {
+            if root.get_field(key)? is .Some(v) {
+                let text = v.as_str()?
+                prompt_text(mut r, text)
+                r.fingerprint(key, text)
+            }
+        }
+    } else {
+        inspect_config(mut r, root)?
+        config_architectures(mut r, root)?
+        if std.text.ascii_lower_str(std.path.file_name(name) ?? "") == "adapter_config.json" {
+            inspect_adapter(mut r, root)?
+        }
+    }
+}
+
+priv fn inspect_text_asset(mut r: Report, raw: [u8], kind: Asset, name: str, files: std.Set<str>) {
+    r.format = match kind {
+        .Config => "Model config", .Index => "Shard index", .Template => "Chat template",
+        .Messages => "Prompt messages", .Parameters => "Model parameters", .System => "System prompt",
+        .Python => "Python", .Script => "Script", .Card => "Model card", .Modelfile => "Modelfile", _ => "unknown",
+    }
+    if lfs_pointer(raw) { return r.error("model.lfs_pointer", "Only a Git LFS pointer was available") }
+    if !std.bytes.is_valid_utf8(raw) { return r.invalid("model.encoding", "Expected UTF-8 text") }
+    if kind == .Config || kind == .Index || kind == .Messages || kind == .Parameters {
+        inspect_json_asset(mut r, raw, kind, name, files) catch {
+            std.json.Bad { .. } => r.invalid("model.json", "Malformed JSON or invalid model field type"),
+            ModelDataError { message } => r.invalid("model.json", message),
+        }
+    } else if kind == .Card {
+        scan_unicode(mut r, raw, "model.card")
+    } else if kind == .Python {
+        inspect_python(mut r, raw)
+    } else if kind == .Script {
+        r.note("model.script", "warning", "Shell script distributed with the model. Review before running it")
+        scan_text(mut r, raw, "model.script", false)
+    } else { prompt_text(mut r, raw) }
+}

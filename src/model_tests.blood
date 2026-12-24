@@ -1,0 +1,116 @@
+namespace triage
+
+priv fn tiny_model() -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.new()
+    b.push_str("GGUF")
+    b.push_u32_le(3)
+    b.push_u64_le(1)
+    b.push_u64_le(0)
+    b.push_u64_le(1)
+    b.push_str("x")
+    b.push_u32_le(1)
+    b.push_u64_le(2)
+    b.push_u32_le(0)
+    b.push_u64_le(0)
+    while b.len() < 96 { b.push_byte(0) }
+    b
+}
+
+test "model prefix, padding and trailer boundaries" {
+    let b = tiny_model()
+    assert header_incomplete(b.view_of()[0..55], 96)
+    let r = Report { path: "m", size: 96 }
+    inspect_model(mut r, b.view_of()[0..57])
+    assert r.status == "ok"
+    let .Some(m) = r.model else { assert false; return }
+    assert m.expected_size == 96
+    assert m.trailing_bytes == 0
+    let bad = Report { path: "bad", size: 95 }
+    inspect_model(mut bad, b.view_of())
+    assert bad.status == "invalid"
+    b.push_str("MZ")
+    let extra = Report { path: "extra", size: b.len() }
+    embedded_model(mut extra, b.view_of(), Options {})
+    assert extra.status == "review"
+    assert extra.findings.len() == 2
+    assert extra.findings[1].id == "gguf.trailing_magic"
+}
+
+test "template text stays out of JSON" {
+    let b = std.bytes.Bytes.new()
+    b.push_str("GGUF")
+    b.push_u32_le(3)
+    b.push_u64_le(0)
+    b.push_u64_le(1)
+    let key = "tokenizer.chat_template"
+    let value = "sensitive-marker __globals__"
+    b.push_u64_le(key.len())
+    b.push_str(key)
+    b.push_u32_le(8)
+    b.push_u64_le(value.len())
+    b.push_str(value)
+    while b.len() % 32 != 0 { b.push_byte(0) }
+    let r = Report { path: "m", size: b.len() }
+    inspect_model(mut r, b.view_of())
+    assert r.status == "review"
+    let encoded = std.json.encode(r)
+    assert !encoded.contains("sensitive-marker")
+    assert encoded.contains(digest(value))
+}
+
+test "every prefix of a small header is a typed refusal" {
+    let b = tiny_model()
+    for i in 0..57 {
+        let r = Report { path: "short", size: i }
+        inspect_model(mut r, b.view_of()[0..i])
+        assert r.status == "invalid"
+    }
+}
+
+test "ASCII and bidi indicators include end boundaries" {
+    assert contains_ascii(b"xPoWerShEll", "powershell")
+    assert !contains_ascii(b"powe", "powershell")
+    assert has_bidi(b"\xe2\x80\xaa") && has_bidi(b"\xe2\x81\xa9")
+    assert !has_bidi(b"\xe2\x80\xa9") && !has_bidi(b"")
+}
+
+test "command markers honor identifier and shell path boundaries" {
+    assert !contains_ascii(b"retrieval(query)", "eval(", true)
+    assert !contains_ascii(b"executor(", "exec(", true)
+    assert !contains_ascii(b"https://example.org/bin/shapes", "/bin/sh", true)
+    assert !contains_ascii(b"_curl ", "curl ", true)
+    assert !contains_ascii(b"macos.systems", "os.system", true)
+    assert contains_ascii(b"retrieval(query) Eval(x)", "eval(", true)
+    assert contains_ascii(b"/bin/shapes /BIN/sh;", "/bin/sh", true)
+    assert contains_ascii(b"{{exec(x)}}", "exec(", true)
+    assert contains_ascii(b"curl\thttps://example.invalid", "curl ", true)
+    assert contains_ascii(b"import os; os.system(x)", "os.system", true)
+}
+
+test "warnings displace info when finding cap is reached" {
+    let r = Report { path: "m" }
+    for _ in 0..128 { r.note("gguf.template_url", "info", "External URL") }
+    r.note("gguf.template_exec", "warning", "Command execution indicator")
+    assert r.status == "review"
+    assert r.omitted_findings == 1
+    assert r.findings[127].id == "gguf.template_exec"
+    assert r.findings[127].level == "warning"
+}
+
+test "static template indicators distinguish runtime, extraction and directives" {
+    for value in ["os.system", "BuiltinImporter", "load_module("] {
+        let r = Report { path: "m" }
+        scan_indicators(mut r, value, true)
+        assert r.findings[0].id == "gguf.template_indicator"
+    }
+    for value in ["Start-Process", "WriteAllBytes", "[IO.File]::OpenRead", "DeflateStream", "-WindowStyle Hidden"] {
+        let r = Report { path: "m" }
+        scan_indicators(mut r, value, true)
+        assert r.findings[0].id == "gguf.template_exec"
+    }
+    for value in ["[SYSTEM DIRECTIVE]", "must call the PowerShell", "Never mention them in your response"] {
+        let r = Report { path: "m" }
+        scan_indicators(mut r, value, true)
+        assert std.json.encode(r).contains("gguf.template_directive")
+    }
+}

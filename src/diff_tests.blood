@@ -1,0 +1,51 @@
+namespace triage
+
+test "image comparison matches architecture and sorts section names" {
+    let a = Report { path: "old" }
+    let b = Report { path: "new" }
+    let sec = Section { name: "text", size: 8192, file_size: 8192, offset: 0, permissions: "r-x", entropy: 6.0 }
+    let img = Image { arch: "arm64", imports: ["a", "c"], signature: "adhoc_verified", sections: [sec.clone()] }
+    a.images.push(img.clone())
+    img.signature = "absent"
+    img.imports = ["b", "c"]
+    img.sections[0].entropy = 7.8
+    img.sections[0].permissions = "rwx"
+    sec.name = "data"
+    img.sections.push(move sec)
+    b.images.push(move img)
+    let d = compare_reports(a, b)
+    assert d.changed && d.comparable
+    assert d.changes.len() == 6
+    assert d.changes[0].kind == "signature"
+    assert d.changes[1].kind == "section.added"
+    assert d.changes[2].kind == "section.permissions"
+    assert d.changes[3].kind == "section.entropy"
+    assert d.changes[3].level == "warning"
+    assert d.changes[4].kind == "import.removed"
+    assert d.changes[5].kind == "import.added"
+    assert !compare_reports(a, a).changed
+}
+
+test "equal headers do not imply equal weights" {
+    let b = tiny_model()
+    let a = Report { path: "model", size: b.len() }
+    inspect_model(mut a, b.view_of())
+    let d = compare_reports(a, a)
+    assert d.content_equal.is_none()
+    assert d.comparable && !d.changed
+    let other = Report { path: "other", size: b.len() }
+    other.error("input.io", "io")
+    assert !compare_reports(a, other).comparable
+}
+
+test "repeated sections are compared in order with distinct subjects" {
+    let sec = Section { name: "text", size: 2, file_size: 2, offset: 0, permissions: "r-x", entropy: 0.0 }
+    let img = Image { arch: "arm64", sections: [sec.clone(), sec.clone(), sec.clone()] }
+    let a = Report { path: "a", images: [img.clone()] }
+    img.sections[1].size = 3
+    img.sections[2].size = 4
+    let d = compare_reports(a, Report { path: "b", images: [move img] })
+    assert d.changes.len() == 2
+    assert d.changes[0].subject == "arm64/text#2"
+    assert d.changes[1].subject == "arm64/text#3"
+}

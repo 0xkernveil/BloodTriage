@@ -1,0 +1,93 @@
+namespace triage
+
+// Lexical hints, not a Python parser. Ignore comments and quoted examples.
+// Only known call names and line numbers enter reports, never source text.
+priv fn after_string(b: [u8], start: u64) -> u64 {
+    let q = b[start]
+    let triple = fits(b, start, 3) && b[start + 1] == q && b[start + 2] == q
+    let i = start + if triple { 3u64 } else { 1u64 }
+    while i < b.len() {
+        if b[i] == 92 { i += std.num.min(2, b.len() - i); continue }
+        if b[i] == q {
+            if !triple { return i + 1 }
+            if fits(b, i, 3) && b[i + 1] == q && b[i + 2] == q { return i + 3 }
+        }
+        i += 1
+    }
+    i
+}
+
+priv fn source_line(b: [u8], at: u64) -> u64 {
+    let n: u64 = 1
+    for byte in b[0..at] { if byte == 10 { n += 1 } }
+    n
+}
+
+// Match a literal keyword/assignment only. Identifiers, comparisons and
+// strings that happen to mention a similarly named flag are not matches.
+priv fn bool_assignment(b: [u8], at: u64, literal: str) -> bool {
+    if at >= b.len() || b[at] != '=' { return false }
+    let i = at + 1
+    while i < b.len() && std.bytes.is_space(b[i]) { i += 1 }
+    let end = i + literal.len()
+    if end > b.len() || !std.bytes.eq(b[i..end], literal) { return false }
+    end == b.len() || !identifier_byte(b[end])
+}
+
+priv fn inspect_python(mut r: Report, raw: [u8]) {
+    r.note("model.python", "info", "Python source included. Presence alone does not establish that it runs")
+    let exec_line: u64 = 0
+    let load_line: u64 = 0
+    let network_line: u64 = 0
+    let trust_line: u64 = 0
+    let weights_line: u64 = 0
+    let definition = false
+    let i: u64 = 0
+    let previous: u8 = 0
+    while i < raw.len() {
+        let c = raw[i]
+        if c == 35 { i = std.bytes.find_byte(raw, i, raw.len(), 10); continue }
+        if c == 34 || c == 39 { i = after_string(raw, i); previous = c; definition = false; continue }
+        if std.bytes.is_space(c) { i += 1; continue }
+        if !identifier_byte(c) { previous = c; definition = false; i += 1; continue }
+        let start = i
+        while i < raw.len() && (identifier_byte(raw[i]) || raw[i] == '.') { i += 1 }
+        let name = raw[start..i]
+        while i < raw.len() && std.bytes.is_space(raw[i]) { i += 1 }
+        if trust_line == 0 && std.bytes.eq(name, "trust_remote_code") && bool_assignment(raw, i, "True") {
+            trust_line = source_line(raw, start)
+        }
+        if weights_line == 0 && std.bytes.eq(name, "weights_only") && bool_assignment(raw, i, "False") {
+            weights_line = source_line(raw, start)
+        }
+        if i < raw.len() && raw[i] == '(' && previous != '.' && !definition {
+            if exec_line == 0 && (std.bytes.eq(name, "exec") || std.bytes.eq(name, "eval") ||
+                std.bytes.eq(name, "builtins.exec") || std.bytes.eq(name, "builtins.eval") ||
+                std.bytes.eq(name, "os.system") || std.bytes.eq(name, "os.popen") ||
+                std.bytes.eq(name, "subprocess.Popen") || std.bytes.eq(name, "subprocess.run") ||
+                std.bytes.eq(name, "subprocess.call") || std.bytes.eq(name, "subprocess.check_call") ||
+                std.bytes.eq(name, "subprocess.check_output")) { exec_line = source_line(raw, start) }
+            if load_line == 0 && (std.bytes.eq(name, "pickle.load") || std.bytes.eq(name, "pickle.loads") ||
+                std.bytes.eq(name, "dill.load") || std.bytes.eq(name, "dill.loads") ||
+                std.bytes.eq(name, "joblib.load") || std.bytes.eq(name, "cloudpickle.loads")) {
+                load_line = source_line(raw, start)
+            }
+            if network_line == 0 && (std.bytes.eq(name, "requests.get") || std.bytes.eq(name, "requests.post") ||
+                std.bytes.eq(name, "urllib.request.urlopen") || std.bytes.eq(name, "urllib.request.urlretrieve") ||
+                std.bytes.eq(name, "httpx.get") || std.bytes.eq(name, "httpx.post")) {
+                network_line = source_line(raw, start)
+            }
+        }
+        definition = std.bytes.eq(name, "def") || std.bytes.eq(name, "class")
+        previous = c
+    }
+    if exec_line > 0 { r.note("model.python_exec", "warning", "Process creation or dynamic evaluation call at line $exec_line") }
+    if load_line > 0 { r.note("model.python_load", "warning", "Pickle-compatible deserialization call at line $load_line") }
+    if trust_line > 0 { r.note("model.python_trust", "warning", "Literal trust_remote_code=True at line $trust_line. Check the loader and revision") }
+    if weights_line > 0 { r.note("model.python_weights", "warning", "Literal weights_only=False at line $weights_line. Check how the checkpoint is loaded") }
+    if network_line > 0 {
+        r.note("model.python_http", if exec_line > 0 || load_line > 0 { "warning" } else { "info" },
+            "HTTP client call at line $network_line. Source matching does not establish data flow")
+    }
+    scan_unicode(mut r, raw, "model.python")
+}

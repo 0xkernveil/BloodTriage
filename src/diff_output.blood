@@ -1,0 +1,102 @@
+namespace triage
+
+priv fn display_value(value: str, short: bool) -> str {
+    if short && hex_string(value, 64) { return "${value[0..12]}…" }
+    quoted(value)
+}
+
+priv fn change_text(c: Change, verbose: bool) -> str {
+    let short = !verbose && (c.kind.ends_with("sha256") || c.kind == "gguf.chat_template" || c.kind == "file.changed")
+    let marker = if c.before.is_none() { "+" } else if c.after.is_none() { "-" } else { "~" }
+    let line = "$marker ${c.kind}  ${quoted(c.subject)}"
+    if c.before is .Some(old) {
+        line.push("  ${display_value(old, short)}")
+        if c.after.is_some() { line.push(" ->") }
+    }
+    if c.after is .Some(new) { line.push("  ${display_value(new, short)}") }
+    line
+}
+
+priv fn diff_text(d: Diff, a: Report, b: Report, verbose: bool) -> str {
+    let s = "--- ${quoted(a.path)}  ${a.format}  ${a.status}\n+++ ${quoted(b.path)}  ${b.format}  ${b.status}\n"
+    if verbose {
+        s.push(text_report(a, true))
+        s.push(text_report(b, true))
+    } else {
+        for f in a.findings { if f.level == "error" { s.push("  old  ${f.id}  ${quoted(f.message)}\n") } }
+        for f in b.findings { if f.level != "info" { s.push("  new  ${f.id}  ${quoted(f.message)}\n") } }
+        if a.omitted_findings + b.omitted_findings > 0 {
+            s.push("  Omitted findings  old=${a.omitted_findings}  new=${b.omitted_findings}\n")
+        }
+    }
+    if !d.comparable { s.push("Incomplete comparison. At least one input could not be validated.\n") }
+    for c in d.changes {
+        let flag = if c.level == "warning" { "!" } else { " " }
+        s.push("$flag ${change_text(c, verbose)}\n")
+    }
+    if d.omitted_changes > 0 { s.push("  ${d.omitted_changes} additional changes omitted\n") }
+    if d.comparable && !d.changed {
+        if d.content_equal == .Some(true) { s.push("Identical file digests. No structural changes.\n") }
+        else { s.push("No structural changes in the inspected data.\n") }
+    }
+    if (a.model.is_some() || b.model.is_some()) && (a.sha256.is_none() || b.sha256.is_none()) {
+        s.push("Weights were not compared. Use diff --full with local files for whole-file digests.\n")
+    }
+    s
+}
+
+priv fn diff_input(index: u64, opts: Options) -> Report needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
+    let path = opts.paths[index].clone()
+    if opts.remote_diff && index < opts.literal_from && url_like(path) {
+        // Preflight both operands before contacting either origin. A repository
+        // page cannot participate in a file comparison.
+        let other = 1 - index
+        if other < opts.literal_from && hf_repo(public_url(opts.paths[other]) ?? "") {
+            let redacted = public_url(path) ?? "<remote>"
+            if !hf_repo(redacted) {
+                let skipped = Report { path: move redacted }
+                skipped.error("http.skipped", "Skipped request because the other input is a repository page")
+                return skipped
+            }
+        }
+        return remote_report(path, opts)
+    }
+    let loaded = load(path, opts)
+    if !loaded.archive_bytes.is_empty() {
+        loaded.report.unsupported("diff supports native images and models. Use scan for archives")
+    } else if opts.remote_diff && loaded.report.model.is_none() && loaded.report.exit_code(3) == 0 {
+        loaded.report.unsupported("diff --range requires GGUF or Safetensors inputs")
+    }
+    move loaded.report
+}
+
+priv fn run_diff(opts: Options) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Env }
+    fails { std.sys.IoError } {
+    let a = diff_input(0, opts)
+    let b = diff_input(1, opts)
+    let d = compare_reports(a, b)
+    if opts.output == "text" {
+        std.sys.Stdio.write_out(diff_text(d, a, b, opts.verbose))?
+    } else if opts.output == "sarif" {
+        let out = begin_output(opts)?
+        sarif_report(mut out, a)?
+        sarif_report(mut out, b)?
+        for c in d.changes {
+            sarif_result(mut out, b.path, Finding {
+                id: "diff.${c.kind}", level: c.level.clone(), message: change_text(c, true)
+            })?
+        }
+        if d.omitted_changes > 0 {
+            sarif_result(mut out, b.path, Finding {
+                id: "limit.changes", level: "warning", message: "${d.omitted_changes} additional changes omitted"
+            })?
+        }
+        let _ = end_output(out, opts)?
+    } else {
+        std.sys.Stdio.write_out(std.json.encode(d))?
+        std.sys.Stdio.write_out("\n")?
+    }
+    let status = std.num.max(a.exit_code(opts.fail_level), b.exit_code(opts.fail_level))
+    if status != 0 { return status }
+    if d.changed { 1 } else { 0 }
+}

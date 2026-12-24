@@ -1,0 +1,234 @@
+namespace triage
+
+@derive(std.Json)
+priv struct FileFinding {
+    priv path: str
+    priv id: str
+    priv level: str
+    priv message: str
+}
+
+@derive(std.Json)
+priv struct RevisionDiff {
+    priv schema: str = "blood-triage/diff-model/v1"
+    priv before: Snapshot = Snapshot {}
+    priv after: Snapshot = Snapshot {}
+    priv comparable: bool = true
+    priv changed: bool = false
+    priv changes: Vec<Change> = []
+    priv omitted_changes: u64 = 0
+    priv new_findings: Vec<FileFinding> = []
+    priv resolved_findings: Vec<FileFinding> = []
+    priv highest_change: u64 = 0
+}
+
+priv fn severity(level: str) -> u64 {
+    if level == "error" { 3 } else if level == "warning" { 2 } else { 1 }
+}
+
+priv fn model_change(mut d: RevisionDiff, kind: str, name: str, before: Option<str>, after: Option<str>, warn: bool = false) {
+    if before == after { return }
+    d.changed = true
+    d.highest_change = std.num.max(d.highest_change, if warn { 2u64 } else { 1u64 })
+    if d.changes.len() >= 4096 { d.omitted_changes += 1; return }
+    d.changes.push(Change {
+        kind: kind.clone(), subject: name.clone(), before: before.clone(), after: after.clone(),
+        level: if warn { "warning" } else { "info" }
+    })
+}
+
+// Compare a multiset. Duplicate references and changes of severity must not
+// cancel one another. Only additions raise the policy above info.
+priv fn finding_delta(mut d: RevisionDiff, name: str, old: Vec<Finding>, new: Vec<Finding>, resolve: bool) {
+    let used: Vec<bool> = []
+    for _ in old { used.push(false) }
+    for f in new {
+        let found = for i in 0..old.len() {
+            if !used[i] && f.id == old[i].id && f.level == old[i].level && f.message == old[i].message {
+                used[i] = true
+                break true
+            }
+        } else { false }
+        if found { continue }
+        d.changed = true
+        d.highest_change = std.num.max(d.highest_change, severity(f.level))
+        d.new_findings.push(FileFinding { path: name.clone(), id: f.id.clone(), level: f.level.clone(), message: f.message.clone() })
+    }
+    if !resolve { return }
+    for i in 0..old.len() {
+        if used[i] { continue }
+        let f = old[i]
+        d.changed = true
+        d.highest_change = std.num.max(d.highest_change, 1)
+        d.resolved_findings.push(FileFinding { path: name.clone(), id: f.id.clone(), level: f.level.clone(), message: f.message.clone() })
+    }
+}
+
+priv fn field_sha(file: ModelFile, key: str) -> Option<str> {
+    for f in file.fingerprints { if key == f.key { return .Some(f.sha256.clone()) } }
+    .None
+}
+
+priv fn prompt_file(format: str) -> bool {
+    format == "Chat template" || format == "System prompt" || format == "Prompt messages" || format == "Modelfile"
+}
+
+priv fn review_field(key: str) -> bool {
+    key != "prefix" && key != "zip.directory" && key != "keras.config"
+}
+
+// A newly introduced config can carry an entire loader and prompt. Surface
+// those fields even when there is no previous file to compare against.
+priv fn inventory_fields(mut d: RevisionDiff, file: ModelFile, added: bool) {
+    for f in file.fingerprints {
+        if !review_field(f.key) { continue }
+        if added { model_change(mut d, "${f.key}.sha256", file.name, .None, .Some(f.sha256.clone()), true) }
+        else { model_change(mut d, "${f.key}.sha256", file.name, .Some(f.sha256.clone()), .None) }
+    }
+}
+
+priv fn compare_assets(mut d: RevisionDiff, a: ModelFile, b: ModelFile, before: Option<str>, after: Option<str>) {
+    let name = a.name
+    let prior = d.changes.len() + d.omitted_changes
+    let format = if b.format == "GGUF" { "gguf" } else { "safetensors" }
+    model_change(mut d, "file.format", name, .Some(a.format.clone()), .Some(b.format.clone()), true)
+    model_change(mut d, "file.size", name, .Some("${a.size}"), .Some("${b.size}"))
+    if a.sha256.is_some() && b.sha256.is_some() {
+        let prompt = prompt_file(b.format)
+        model_change(mut d, if prompt { "prompt.sha256" } else { "file.sha256" }, name, a.sha256, b.sha256, prompt)
+    }
+    if a.header_sha256.is_some() && b.header_sha256.is_some() {
+        model_change(mut d, "$format.header_sha256", name, a.header_sha256, b.header_sha256)
+        model_change(mut d, "$format.metadata_sha256", name, a.metadata_sha256, b.metadata_sha256)
+        model_change(mut d, "$format.tensor_table_sha256", name, a.tensor_table_sha256, b.tensor_table_sha256)
+        model_change(mut d, "$format.trailer_sha256", name, a.trailer_sha256, b.trailer_sha256, b.trailer_sha256.is_some())
+    }
+    // A parse failure cannot establish that an old prompt or mapping vanished.
+    if b.status != "invalid" {
+        for f in a.fingerprints {
+            let hash = field_sha(b, f.key)
+            model_change(mut d, "${f.key}.sha256", name, .Some(f.sha256.clone()), hash, review_field(f.key) && hash.is_some())
+        }
+    }
+    for f in b.fingerprints {
+        if field_sha(a, f.key).is_none() {
+            model_change(mut d, "${f.key}.sha256", name, .None, .Some(f.sha256.clone()), review_field(f.key))
+        }
+    }
+    // The file-level row carries the strongest available evidence.
+    if a.sha256.is_some() && b.sha256.is_some() && a.sha256 != b.sha256 {
+        model_change(mut d, "file.changed", name, a.sha256, b.sha256)
+    } else if before.is_some() && after.is_some() && before != after {
+        model_change(mut d, "file.changed", name, before, after)
+    } else if d.changes.len() > prior {
+        let c = d.changes[prior].clone()
+        model_change(mut d, "file.changed", name, c.before, c.after)
+    }
+    finding_delta(mut d, name, a.findings, b.findings, b.status != "invalid")
+}
+
+priv fn compare_inventory(mut d: RevisionDiff, a: Output, b: Output) {
+    let left = a.snapshot.files
+    let right = b.snapshot.files
+    let i: u64 = 0
+    let j: u64 = 0
+    let x: u64 = 0
+    let y: u64 = 0
+    while i < a.listing.len() || j < b.listing.len() {
+        let order = if i == a.listing.len() { Ordering.Greater } else if j == b.listing.len() { Ordering.Less }
+            else { std.text.cmp(a.listing[i].name, b.listing[j].name) }
+        let name = if order == .Greater { b.listing[j].name.clone() } else { a.listing[i].name.clone() }
+        let old = x < left.len() && left[x].name == name
+        let new = y < right.len() && right[y].name == name
+        // Preserve out-of-scope Hub names to distinguish deselection from
+        // deletion, but ignore entries outside both comparison scopes.
+        let in_scope = (order != .Greater && a.listing[i].in_scope) || (order != .Less && b.listing[j].in_scope)
+        if !in_scope {
+            if order != .Greater { i += 1 }
+            if order != .Less { j += 1 }
+            continue
+        }
+        if order == .Less {
+            let label = if old { left[x].format.clone() } else { "inventory only" }
+            model_change(mut d, "file.removed", name, .Some(move label), .None)
+            if old {
+                inventory_fields(mut d, left[x], false)
+                finding_delta(mut d, name, left[x].findings, [], true)
+            }
+        } else if order == .Greater {
+            let label = if new { right[y].format.clone() } else { "inventory only" }
+            let prompt = prompt_file(label)
+            model_change(mut d, "file.added", name, .None, .Some(move label), prompt)
+            if new {
+                inventory_fields(mut d, right[y], true)
+                finding_delta(mut d, name, [], right[y].findings, true)
+            }
+        } else {
+            let before = a.listing[i].blob
+            let after = b.listing[j].blob
+            let changed = before.is_some() && after.is_some() && before != after
+            if changed { model_change(mut d, "manifest.object_id", name, before, after) }
+            if old && new { compare_assets(mut d, left[x], right[y], before, after) }
+            else if changed { model_change(mut d, "file.changed", name, before, after) }
+            // An object ID is a declaration, independent of observed coverage.
+            if old != new {
+                model_change(mut d, "coverage.selected", name, .Some("$old"), .Some("$new"), true)
+                if new {
+                    inventory_fields(mut d, right[y], true)
+                    finding_delta(mut d, name, [], right[y].findings, false)
+                }
+            }
+        }
+        if order != .Greater { i += 1 }
+        if order != .Less { j += 1 }
+        if old { x += 1 }
+        if new { y += 1 }
+    }
+}
+
+priv fn snapshot_text(mut text: str, marker: str, snap: Snapshot, verbose: bool) {
+    let rev = snap.revision ?? "single file"
+    text.push("$marker ${quoted(snap.source)}  $rev  ${snap.status}  ${snap.files.len()} files  ${snap.bytes_read} B read\n")
+    for f in snap.findings { text.push("  ${f.id}  ${quoted(f.message)}\n") }
+    for file in snap.files {
+        if verbose { text.push("  ${quoted(file.name)}  ${file.format}  ${file.scope}  ${file.status}\n") }
+        if file.status == "error" || file.status == "unsupported" || file.status == "invalid" {
+            for f in file.findings { text.push("  ${quoted(file.name)}  ${f.id}  ${quoted(f.message)}\n") }
+        }
+    }
+}
+
+priv fn model_diff_text(d: RevisionDiff, verbose: bool) -> str {
+    let text = ""
+    snapshot_text(mut text, "---", d.before, verbose)
+    snapshot_text(mut text, "+++", d.after, verbose)
+    if !d.comparable { text.push("Incomplete comparison. No finding resolutions inferred.\n") }
+    for c in d.changes {
+        let flag = if c.level == "warning" { "!" } else { " " }
+        text.push("$flag ${change_text(c, verbose)}\n")
+    }
+    for f in d.new_findings { text.push("+ new ${f.level}  ${quoted(f.path)}  ${f.id}  ${quoted(f.message)}\n") }
+    for f in d.resolved_findings { text.push("- resolved ${f.level}  ${quoted(f.path)}  ${f.id}  ${quoted(f.message)}\n") }
+    if d.omitted_changes > 0 { text.push("${d.omitted_changes} more changes omitted\n") }
+    if d.comparable && !d.changed { text.push("No changes in the inspected data.\n") }
+    text.push("Partial reads cannot establish weight equality. Manifest IDs are declarations.\n")
+    text
+}
+
+priv fn run_model_diff(opts: Options) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Env }
+    fails { std.sys.IoError } {
+    let a = collect_model(opts, 0)?
+    let b = collect_model(opts, 1)?
+    let d = RevisionDiff {
+        comparable: a.code != 2 && b.code != 2 && a.snapshot.omitted_findings == 0 && b.snapshot.omitted_findings == 0
+    }
+    if d.comparable { compare_inventory(mut d, a, b) }
+    d.before = std.mem.replace(mut a.snapshot, Snapshot {})
+    d.after = std.mem.replace(mut b.snapshot, Snapshot {})
+    if opts.output == "json" {
+        std.sys.Stdio.write_out(std.json.encode(d))?
+        std.sys.Stdio.write_out("\n")?
+    } else { std.sys.Stdio.write_out(model_diff_text(d, opts.verbose))? }
+    if !d.comparable || d.omitted_changes > 0 { return 2 }
+    if d.after.status == "invalid" || d.highest_change >= opts.fail_level { 1 } else { 0 }
+}

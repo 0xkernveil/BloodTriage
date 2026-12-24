@@ -1,0 +1,33 @@
+namespace triage
+
+test "short native images produce structured errors" {
+    let elf = Report { path: "elf" }
+    inspect_elf(mut elf, b"\x7fELF", Options {})
+    assert elf.status == "invalid"
+    let pe = Report { path: "pe" }
+    inspect_pe(mut pe, b"MZ", Options {})
+    assert pe.status == "invalid"
+}
+
+test "limits and zero-fill section handling" {
+    let r = Report { path: "x" }
+    let img = Image { arch: "x86_64" }
+    let work = Work { section_bytes: 2 }
+    assert section(mut r, mut img, mut work, b"aa", ".bss", 100, 8, 0, "rw-", false)
+    assert section(mut r, mut img, mut work, b"aa", ".text", 0, 2, 2, "rwx", true)
+    assert r.status == "review"
+    assert work.isa.bytes_scanned == 2
+    assert !section(mut r, mut img, mut work, b"aa", "again", 0, 2, 2, "r--", false)
+    assert r.status == "error"
+}
+
+test "imports are explicit indicators, never verdicts" {
+    let r = Report { path: "x" }
+    let img = Image { arch: "arm64" }
+    let work = Work { section_bytes: 0 }
+    assert add_import(mut r, mut img, mut work, "_ptrace", "")
+    assert add_import(mut r, mut img, mut work, "WriteProcessMemory", "KERNEL32.dll")
+    assert img.imports[1] == "KERNEL32.dll!WriteProcessMemory"
+    assert r.findings.len() == 2
+    assert r.status == "review"
+}

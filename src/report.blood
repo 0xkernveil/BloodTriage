@@ -1,0 +1,228 @@
+namespace triage
+
+priv const VERSION: str = "0.3.0"
+priv const MIB: u64 = 1048576
+priv const MAX_FINDINGS: u64 = 128
+
+priv struct Options {
+    priv action: str = "scan"
+    priv paths: Vec<str> = []
+    priv literal_from: u64 = std.u64.MAX
+    priv output: str = "text"
+    priv bom: bool = false
+    priv verbose: bool = false
+    priv full: bool = false
+    priv bearer_hf_only: bool = false
+    priv bearer_env: Option<str> = .None
+    priv remote_diff: bool = false
+    priv merkle: bool = false
+    priv x86: bool = false
+    priv codesign: bool = false
+    priv fail_level: u64 = 3
+    priv header_limit: u64 = 33554432
+    priv file_limit: u64 = 268435456
+    priv model_files: u64 = 16
+    priv model_budget: u64 = BUNDLE_LIMIT
+    priv compare_inventory: bool = false
+    priv range_limit: u64 = std.u64.MAX
+}
+
+@derive(std.Json)
+priv struct Finding {
+    priv id: str
+    priv level: str
+    priv message: str
+}
+
+@derive(std.Json)
+priv struct Section {
+    priv name: str
+    priv offset: u64
+    priv size: u64
+    priv file_size: u64
+    priv permissions: str
+    priv entropy: f64
+}
+
+@derive(std.Json)
+priv struct Isa {
+    priv bytes_scanned: u64 = 0
+    priv instructions: u64 = 0
+    priv undecodable: u64 = 0
+    priv extensions: Vec<str> = []
+    priv limited: bool = false
+}
+
+@derive(std.Json)
+priv struct Image {
+    priv arch: str
+    priv offset: u64 = 0
+    priv size: u64 = 0
+    priv entry: Option<u64> = .None
+    priv flags: Vec<str> = []
+    priv signature: str = "n/a"
+    priv libraries: Vec<str> = []
+    priv imports: Vec<str> = []
+    priv sections: Vec<Section> = []
+    priv x86: Option<Isa> = .None
+}
+
+@derive(std.Json)
+priv struct Template {
+    priv key: str
+    priv bytes: u64
+    priv sha256: str
+}
+
+@derive(std.Json)
+priv struct TensorType {
+    priv name: str
+    priv count: u64
+    priv bytes: u64
+}
+
+@derive(std.Json)
+priv struct Model {
+    priv version: u32
+    priv name: Option<str> = .None
+    priv architecture: Option<str> = .None
+    priv metadata_count: u64
+    priv tensor_count: u64
+    priv tensor_types: Vec<TensorType> = []
+    priv file_type: Option<u32> = .None
+    priv alignment: u64
+    priv data_offset: u64
+    priv expected_size: u64
+    priv trailing_bytes: u64
+    priv header_sha256: str
+    priv metadata_sha256: str
+    priv tensor_table_sha256: str
+    priv descriptors_sha256: Option<str> = .None
+    priv templates: Vec<Template> = []
+    priv trailing_sample_sha256: Option<str> = .None
+}
+
+@derive(Copy, std.Json)
+priv struct ArchiveInfo {
+    priv entries: u64 = 0
+    priv scanned: u64 = 0
+    priv skipped: u64 = 0
+    priv unpacked_bytes: u64 = 0
+}
+
+@derive(std.Json)
+priv struct UncheckedFile {
+    priv name: str
+    priv reason: str
+    priv url: Option<str> = .None
+}
+
+@derive(std.Json)
+priv struct Bundle {
+    priv revision: str
+    priv listed: u64
+    priv candidates: u64
+    priv checked: u64 = 0
+    priv failed: u64 = 0
+    priv skipped: u64 = 0
+    priv bytes_read: u64 = 0
+    priv review: u64 = 0
+    priv invalid: u64 = 0
+    priv range_requests: u64 = 0
+    priv unchecked: Vec<UncheckedFile> = []
+}
+
+@derive(Copy, std.Json)
+priv struct Transfer {
+    priv requests: u64 = 0
+    priv body_bytes: u64 = 0
+    priv response_header_bytes: u64 = 0
+    priv unmeasured_requests: u64 = 0
+}
+
+priv fn add_transfer(mut t: Transfer, item: Transfer) {
+    t.requests += item.requests
+    t.body_bytes += item.body_bytes
+    t.response_header_bytes += item.response_header_bytes
+    t.unmeasured_requests += item.unmeasured_requests
+}
+
+@derive(std.Json)
+pub struct Report {
+    priv transfer: Transfer = Transfer {}
+    priv schema: str = "blood-triage/v1"
+    priv path: str
+    priv format: str = "unknown"
+    priv size: u64 = 0
+    priv bytes_read: u64 = 0
+    priv range_requests: u64 = 0
+    priv scope: str = "none"
+    priv status: str = "ok"
+    priv sha256: Option<str> = .None
+    priv declared_sha256: Option<str> = .None
+    priv merkle_sha256: Option<str> = .None
+    priv images: Vec<Image> = []
+    priv codesign: Option<str> = .None
+    priv model: Option<Model> = .None
+    priv archive: Option<ArchiveInfo> = .None
+    priv bundle: Option<Bundle> = .None
+    priv architectures: Vec<str> = []
+    priv adapter: Option<AdapterInfo> = .None
+    priv fingerprints: Vec<Template> = []
+    priv findings: Vec<Finding> = []
+    priv omitted_findings: u64 = 0
+}
+
+pub fn Report.note(mut r: Report, id: str, level: str, message: str) {
+    if level == "warning" && r.status == "ok" { r.status = "review" }
+    let finding = Finding { id: id.clone(), level: level.clone(), message: message.clone() }
+    if r.findings.len() < MAX_FINDINGS {
+        r.findings.push(move finding)
+    } else {
+        r.omitted_findings += 1
+        // Preserve higher-severity signals when weaker findings filled the cap.
+        if level == "error" {
+            let slot = MAX_FINDINGS - 1
+            for i in 0..MAX_FINDINGS {
+                let idx = MAX_FINDINGS - 1 - i
+                if r.findings[idx].level != "error" { slot = idx; break }
+            }
+            r.findings[slot] = move finding
+        } else if level == "warning" {
+            for i in 0..MAX_FINDINGS {
+                let idx = MAX_FINDINGS - 1 - i
+                if r.findings[idx].level == "info" {
+                    r.findings[idx] = move finding
+                    break
+                }
+            }
+        }
+    }
+}
+
+pub fn Report.invalid(mut r: Report, id: str, message: str) {
+    if r.status != "error" { r.status = "invalid" }
+    r.note(id, "error", message)
+}
+
+pub fn Report.error(mut r: Report, id: str, message: str) {
+    r.status = "error"
+    r.note(id, "error", message)
+}
+
+pub fn Report.unsupported(mut r: Report, message: str) {
+    if r.status != "error" { r.status = "unsupported" }
+    r.note("input.unsupported", "error", message)
+}
+
+pub fn Report.can_sample_trailer(r: Report) -> bool {
+    if r.status == "ok" || r.status == "review" { return true }
+    r.status == "invalid" && r.format == "Safetensors" && r.model.is_some()
+}
+
+pub fn Report.exit_code(r: Report, threshold: u64) -> u8 {
+    if r.status == "error" || r.status == "unsupported" { return 2 }
+    if r.status == "invalid" || (threshold <= 2 && r.status == "review") { return 1 }
+    if threshold <= 1 && !r.findings.is_empty() { return 1 }
+    0
+}

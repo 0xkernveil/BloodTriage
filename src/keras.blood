@@ -1,0 +1,53 @@
+namespace triage
+
+// Work with decoded serialization records only. The contents of Lambda
+// functions, module names and registry keys are never imported or evaluated.
+priv fn keras_builtin(module: str) -> bool {
+    module == "keras" || module.starts_with("keras.") || module == "tensorflow.keras" ||
+        module.starts_with("tensorflow.keras.") || module.starts_with("tensorflow.python.keras.") ||
+        module == "tf_keras" || module.starts_with("tf_keras.")
+}
+
+priv fn keras_records(mut r: Report, node: std.json.Cursor) fails { std.json.Bad } {
+    let it = node
+    if node.kind()? == .Array {
+        while it.next_elem()? is .Some(child) { keras_records(mut r, child)? }
+        return
+    }
+    if node.kind()? != .Object { return }
+    if node.opt_str("class_name")? is .Some(name) {
+        let module = node.opt_str("module")? ?? ""
+        let registered = node.opt_str("registered_name")? ?? ""
+        if name == "Lambda" || name == "__lambda__" {
+            r.once("keras.lambda", "warning", "Serialized Lambda layer or function. Review its origin before loading")
+        }
+        let builtin = keras_builtin(module)
+        if !module.is_empty() && !builtin && !(module == "builtins" && name == "function") {
+            r.once("keras.external_module", "warning", "Serialized object references a nonstandard module. No import was attempted")
+        }
+        if !registered.is_empty() && (registered.contains(">") ||
+            (!builtin && name != "function" && name != "Functional" && name != "Sequential" && name != "Model")) {
+            r.once("keras.custom_object", "warning", "Registered custom object. Review the registry implementation and dependencies")
+        }
+        if name == "function" && module == "builtins" && node.get_field("config")? is .Some(func) && func.kind()? == .Str {
+            let ref = func.as_str()?
+            if ref.contains(">") {
+                r.once("keras.custom_object", "warning", "Registered custom function. Check the registry implementation")
+            } else if ref == "eval" || ref == "exec" || ref == "__import__" || ref == "compile" || ref == "open" {
+                r.once("keras.builtin_function", "warning", "Sensitive built-in function reference in Keras configuration")
+            }
+        }
+    }
+    while it.next_field()? is .Some(f) { keras_records(mut r, f.value)? }
+}
+
+priv fn keras_config(mut r: Report, raw: [u8]) fails { ModelDataError, std.json.Bad } {
+    validate_document(raw)?
+    let root = std.json.Cursor.new(raw)
+    if root.kind()? != .Object || (root.get_field("class_name")?.is_none() &&
+        root.get_field("config")?.is_none() && root.get_field("layers")?.is_none()) {
+        fail ModelDataError { message: "Expected a serialized Keras model or layer configuration" }
+    }
+    r.fingerprint("keras.config", raw)
+    keras_records(mut r, root)?
+}

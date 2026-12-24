@@ -1,0 +1,166 @@
+namespace triage
+
+priv const ARCHIVE_LIMIT: u64 = 134217728
+priv const ENTRY_LIMIT: u64 = 67108864
+priv const MEMBER_LIMIT: u64 = 4096
+
+// Names never become filesystem paths. Report escape attempts even though no
+// files are extracted. Colon also covers drive paths and alternate streams.
+priv fn safe_archive_name(name: str) -> bool {
+    if name.is_empty() || name.len() > 4096 || name.starts_with("/") || name.contains("\\") || name.contains(":") { return false }
+    for part in name.split("/") { if part == ".." { return false } }
+    true
+}
+
+priv fn member(mut out: Output, mut r: Report, mut stats: ArchiveInfo, name: str, data: [u8], opts: Options)
+    needs { std.sys.Stdio } fails { std.sys.IoError } {
+    stats.unpacked_bytes += data.len()
+    let kind = model_kind(name, data, data.len())
+    let lower = std.text.ascii_lower_str(name)
+    if kind == .Safetensors && !lower.ends_with(".safetensors") &&
+        !safe_object(data, safe_target(data, data.len(), SAFE_MAX)) { kind = .Unknown }
+    let mislabeled = lower.ends_with(".gguf") && kind != .Gguf
+    if !mislabeled && (kind == .Zip || kind == .Tar) {
+        stats.skipped += 1
+        r.note("archive.nested", "warning", "Nested archive skipped at entry ${stats.entries}")
+        return
+    }
+    if kind == .Unknown && !mislabeled { stats.skipped += 1; return }
+    let child = Report { path: "${r.path}!/$name" }
+    analyze_bytes(mut child, kind, data, opts)
+    if mislabeled { child.invalid("gguf.magic", "Entry named .gguf has no GGUF magic") }
+    if opts.codesign && (kind == .Mach || kind == .Universal) {
+        child.note("codesign.member", "info", "Apple codesign is only run on local files")
+    }
+    stats.scanned += 1
+    emit(mut out, child, opts)?
+}
+
+priv fn zip_failure(mut r: Report, e: zip.Error) {
+    match e {
+        .TooManyEntries { .. } | .ArchiveTooLarge { .. } | .EntryTooLarge { .. } |
+        .AggregateTooLarge { .. } | .InflatedTooLarge { .. } => r.error("limit.zip", "ZIP resource limit ($e)"),
+        .Unsupported { .. } => r.unsupported("Unsupported ZIP feature ($e)"),
+        _ => r.invalid("zip.invalid", "ZIP validation failed ($e)"),
+    }
+}
+
+priv fn scan_zip(mut out: Output, mut r: Report, mut stats: ArchiveInfo, b: [u8], opts: Options)
+    needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let policy = zip.Options {
+        max_entries: MEMBER_LIMIT, max_archive_bytes: ARCHIVE_LIMIT,
+        max_entry_bytes: ENTRY_LIMIT, max_inflate_bytes: ENTRY_LIMIT,
+        max_inflated_bytes: ARCHIVE_LIMIT
+    }
+    let archive = match (try zip.Archive.from_bytes_with(b, policy)) {
+        .Ok(a) => move a,
+        .Err(e) => return zip_failure(mut r, e),
+    }
+    let scratch = zip.DecodeScratch.new()
+    let plain: Vec<u8> = []
+    let entries = archive.entries()
+    for i in 0..entries.len() {
+        let entry = entries[i]
+        stats.entries += 1
+        if !safe_archive_name(entry.path) {
+            stats.skipped += 1
+            r.note("archive.path", "warning", "Unsafe archive name at entry $i")
+            continue
+        }
+        let file_type = (entry.external_attrs >> 16) & 0xf000
+        if entry.path.ends_with("/") || file_type == 0x4000 || file_type == 0xa000 {
+            stats.skipped += 1
+            if file_type == 0xa000 { r.note("archive.link", "info", "Skipped ZIP symlink at entry $i") }
+            continue
+        }
+        if entry.uncompressed_size > MIB && entry.uncompressed_size > 200 * entry.raw_compressed.len() {
+            stats.skipped += 1
+            r.error("limit.expansion", "ZIP entry $i exceeds 200:1 expansion")
+            continue
+        }
+        plain.clear()
+        match (try archive.bytes_at_into(i, policy, mut scratch, mut plain)) {
+            .Ok(_) => member(mut out, mut r, mut stats, entry.path, plain.view_of(), opts)?,
+            .Err(e) => { stats.skipped += 1; zip_failure(mut r, e) },
+        }
+    }
+}
+
+priv fn tar_failure(mut r: Report, e: tar.Error) {
+    match e {
+        .TooLarge { .. } => r.error("limit.tar", "TAR resource limit ($e)"),
+        .UnsupportedType { .. } => r.unsupported("Unsupported TAR member ($e)"),
+        _ => r.invalid("tar.invalid", "TAR validation failed ($e)"),
+    }
+}
+
+priv fn scan_tar(mut out: Output, mut r: Report, mut stats: ArchiveInfo, b: [u8], opts: Options)
+    needs { std.sys.Stdio } fails { std.sys.IoError } {
+    // Reader validates paths and link targets together. Use the same TAR
+    // namespace checks on empty headers, treating links as opaque leaves.
+    // Only the current header is buffered. No targets or payloads are copied.
+    let reader = tar.Reader.with_options(tar.Options { validate_paths: false, max_entry_bytes: ENTRY_LIMIT })
+    let policy = tar.Options.extract()
+    policy.max_tracked_paths = 32768
+    policy.max_tracked_path_bytes = 4 * MIB
+    let paths = tar.Writer.with_options(policy)
+    let header: Vec<u8> = []
+    let root_seen = false
+    let name = ""
+    let pos: u64 = 0
+    let active = false
+    let plain = std.bytes.Bytes.new()
+    while pos < b.len() {
+        let end = std.num.min(b.len(), pos + 65536)
+        reader.push(b[pos..end])
+        pos = end
+        loop {
+            let step = match (try reader.next()) {
+                .Ok(s) => move s,
+                .Err(e) => return tar_failure(mut r, e),
+            }
+            match step {
+                .Entry(h) => {
+                    active = h.kind == .Regular
+                    plain.clear()
+                    let node = if h.kind == .Directory { tar.Header.dir(h.path) } else { tar.Header.file(h.path, 0) }
+                    header.clear()
+                    match (try paths.write_entry(node, b"", mut header)) {
+                        .Ok(_) => (),
+                        .Err(.PathRejected { fault: .Root, .. }) if h.kind == .Directory && !root_seen => {
+                            root_seen = true
+                            continue
+                        },
+                        .Err(e) => return tar_failure(mut r, e),
+                    }
+                    stats.entries += 1
+                    if stats.entries > MEMBER_LIMIT { return r.error("limit.tar", "Too many TAR entries") }
+                    if active { name = std.path.normalize(h.path) }
+                    else { stats.skipped += 1 }
+                    if h.kind == .Symlink || h.kind == .Hardlink {
+                        r.note("archive.link", "info", "Skipped link at entry ${stats.entries}")
+                    }
+                },
+                .Data { at, len } => {
+                    if active { plain.push_bytes(reader.buffer()[at..at + len]) }
+                },
+                .EntryEnd => {
+                    if active { member(mut out, mut r, mut stats, name, plain.view_of(), opts)? }
+                },
+                .End | .NeedMore => break,
+            }
+        }
+    }
+    match (try reader.expect_end()) {
+        .Ok(_) => (),
+        .Err(e) => tar_failure(mut r, e),
+    }
+}
+
+priv fn inspect_archive(mut out: Output, mut r: Report, b: [u8], opts: Options)
+    needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let stats = ArchiveInfo {}
+    if r.format == "ZIP" { scan_zip(mut out, mut r, mut stats, b, opts)? }
+    else { scan_tar(mut out, mut r, mut stats, b, opts)? }
+    r.archive = .Some(move stats)
+}

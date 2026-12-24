@@ -1,0 +1,84 @@
+namespace triage
+
+@budget(max_heap_allocs: 0)
+priv fn ascii_fold(c: u8) -> u8 {
+    if c >= 'A' && c <= 'Z' { c + 32 } else { c }
+}
+
+priv fn starts_ascii(s: str, lower: str) -> bool {
+    if s.len() < lower.len() { return false }
+    for i in 0..lower.len() {
+        if ascii_fold(s.byte(i)) != lower.byte(i) { return false }
+    }
+    true
+}
+
+priv fn is_http_url(s: str) -> bool {
+    starts_ascii(s, "https://") || starts_ascii(s, "http://")
+}
+
+// Refuse malformed and unsupported URLs before they become local report paths.
+priv fn url_like(s: str) -> bool {
+    let v = s.trim()
+    // RFC 3986 schemes also include opaque forms such as data: and file:/.
+    for i in 0..v.len() {
+        let c = ascii_fold(v.byte(i))
+        if c >= 'a' && c <= 'z' { continue }
+        if i == 0 { break }
+        if c == ':' { return true }
+        if (c < '0' || c > '9') && c != '+' && c != '-' && c != '.' { break }
+    }
+    v.starts_with("//") || v.contains("://") ||
+        starts_ascii(v, "http/") || starts_ascii(v, "https/") || starts_ascii(v, "http\\") || starts_ascii(v, "https\\")
+}
+
+priv fn public_url(url: str) -> str fails { RemoteError } {
+    let bad = RemoteError { id: "http.url", message: "Expected an HTTP(S) URL without userinfo or control characters" }
+    if url.len() > 16384 || !is_http_url(url) { fail bad }
+    let from = if starts_ascii(url, "https://") { 8u64 } else { 7u64 }
+    let host = true
+    let end = url.len()
+    for i in from..url.len() {
+        let c = url.byte(i)
+        if c <= 32 || c == 127 || c == 92 || (host && c == 64) { fail bad }
+        if i == from && c == ':' { fail bad }
+        if c == 47 || c == 63 || c == 35 {
+            if i == from { fail bad }
+            host = false
+        }
+        if (c == 63 || c == 35) && end == url.len() { end = i }
+    }
+    if end == from { fail bad }
+    url[0..end].clone()
+}
+
+// Operate on literal path boundaries, preserving encoded slashes and the query.
+priv fn fetch_url(url: str) -> str {
+    let end = url.find("#") ?? url.len()
+    let base = url[0..end].clone()
+    let host = "https://huggingface.co/"
+    if !starts_ascii(base, host) { return base }
+    let limit = base.find("?") ?? base.len()
+    let parts = base[host.len()..limit].clone().split("/")
+    let n = hub_id_size(parts)
+    if parts.len() < n + 3 || parts[0].is_empty() || (n == 2 && parts[1].is_empty()) ||
+        parts[n] != "blob" || parts[n + 1].is_empty() || parts[n + 2].is_empty() { return base }
+    let at = host.len() + parts[0].len() + 1
+    if n == 2 { at += parts[1].len() + 1 }
+    "${base[0..at]}resolve${base[at + 4..base.len()]}"
+}
+
+priv fn hf_repo(path: str) -> bool {
+    let base = "https://huggingface.co/"
+    if !starts_ascii(path, base) { return false }
+    let parts = path[base.len()..path.len()].clone().split("/")
+    parts.len() >= 2 && !parts[0].is_empty() && !parts[1].is_empty() &&
+        (parts.len() == 2 || (parts.len() == 3 && parts[2].is_empty()) || parts[2] == "tree")
+}
+
+// Compare the entire HTTPS authority, including any explicit port.
+priv fn https_origin(url: str) -> str {
+    let end = 8u64
+    while end < url.len() && url.byte(end) != '/' && url.byte(end) != '?' && url.byte(end) != '#' { end += 1 }
+    std.text.ascii_lower_str(url[0..end].clone())
+}

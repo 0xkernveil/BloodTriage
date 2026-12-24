@@ -1,0 +1,319 @@
+namespace triage
+
+// This budget covers measured response bodies, including rejected responses,
+// for one repository. Response headers and transport overhead are separate.
+priv const BUNDLE_LIMIT: u64 = 100663296
+priv const BUNDLE_RANGES: u64 = 96
+
+priv fn read_catalog(mut r: Report, repo: Repository, opts: Options) -> Inventory
+    needs { std.sys.Process, std.sys.Fs, std.sys.Env } fails { RemoteError } {
+    let url = if opts.compare_inventory && !repo.ollama {
+        repo.manifest.replace("?expand=sha&expand=siblings", "?blobs=true")
+    } else { repo.manifest.clone() }
+    let buf = bounded_get(mut r, url, opts, MANIFEST_LIMIT)?
+    r.size = buf.len()
+    r.bytes_read = buf.len()
+    r.scope = "manifest"
+    r.sha256 = .Some(digest(buf.view_of()))
+    inventory(repo, buf.view_of()) catch {
+        std.json.Bad { .. } => fail RemoteError { id: "model.manifest", message: "Invalid repository manifest or field type" },
+        ModelDataError { message } => fail RemoteError { id: "model.manifest", message: message.clone() },
+    }
+}
+
+priv fn check_layer(mut r: Report, file: Candidate) {
+    if file.hash.is_empty() || r.status == "error" || r.status == "unsupported" { return }
+    if r.size != file.size {
+        r.invalid("model.layer_size", "Layer length disagrees with the manifest")
+    }
+    if r.sha256 is .Some(hash) {
+        if hash != file.hash { r.invalid("model.layer_digest", "SHA-256 of the full layer differs from the manifest") }
+    } else {
+        r.note("model.layer_partial", "info", "Only part of this layer was read. Its SHA-256 was not verified")
+    }
+}
+
+priv fn remote_asset(mut r: Report, file: Candidate, files: std.Set<str>, opts: Options)
+    needs { std.sys.Process, std.sys.Fs, std.sys.Env } fails { RemoteError } {
+    r.path = public_url(file.url)?
+    if file.kind == .Weights {
+        read_remote(mut r, file.url, opts)?
+    } else if file.kind == .Graph {
+        remote_graph(mut r, file, files, opts)?
+    } else if file.kind == .Unknown {
+        r.unsupported("Unrecognized Ollama layer. No fetch attempted")
+    } else if weight_asset(file.kind) || file.kind == .Native {
+        let src = remote_source(file.url, opts)?
+        let buf = std.bytes.Bytes.new()
+        let indexed = indexed_format(file)
+        request_range(mut src, mut r, 0, if indexed { ZIP_TAIL } else { asset_prefix(file.kind) }, mut buf)?
+        if indexed && r.size > buf.len() && identify(buf.view_of()) == .Zip {
+            remote_zip(mut r, mut src, buf.view_of(), file.kind)?
+        } else {
+            if indexed && file.kind == .Pickle && r.size > buf.len() {
+                request_range(mut src, mut r, buf.len(), std.num.min(r.size, TEXT_LIMIT) - buf.len(), mut buf)?
+            }
+            inspect_prefix_asset(mut r, buf.view_of(), file.kind)
+        }
+    } else {
+        if file.size > TEXT_LIMIT { return r.error("limit.sidecar", "Text layer exceeds $TEXT_LIMIT bytes") }
+        let buf = bounded_get(mut r, file.url, opts, TEXT_LIMIT)?
+        r.size = buf.len()
+        r.bytes_read = buf.len()
+        r.scope = "full"
+        r.sha256 = .Some(digest(buf.view_of()))
+        if html_response(buf.view_of()) { return r.error("model.html", "Received an HTML page instead of model metadata") }
+        inspect_text_asset(mut r, buf.view_of(), file.kind, file.name, files)
+    }
+    check_layer(mut r, file)
+}
+
+priv fn local_asset(mut r: Report, file: Candidate, files: std.Set<str>, opts: Options)
+    needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    if file.kind == .Weights || file.kind == .Unknown {
+        let item = load(file.url, opts)
+        r = std.mem.replace(mut item.report, Report { path: "" })
+        if r.archive.is_none() && item.archive_bytes.len() > 0 && r.status == "ok" {
+            r.unsupported("Use scan for an archive")
+        }
+        return
+    }
+    let before = std.sys.Fs.lstat(file.url)?
+    if before.kind != .File { return r.unsupported("Only regular files are opened") }
+    let fd = std.sys.Fs.open(file.url, .ReadNonBlockNoFollow)?
+    defer std.sys.Fs.close_quiet(move fd)
+    if std.sys.Fs.stat_fd(fd)? != before { return r.error("input.changed", "File changed before opening") }
+    r.size = before.len
+    if file.kind == .Graph {
+        local_graph(mut r, fd, file.name, files, opts)?
+    } else {
+        let prefix = weight_asset(file.kind) || file.kind == .Native
+        if !prefix && r.size > TEXT_LIMIT { return r.error("limit.sidecar", "Text file exceeds $TEXT_LIMIT bytes") }
+        let indexed = indexed_format(file)
+        let full_zip = indexed && (opts.full || opts.merkle) && r.size <= 4 * TEXT_LIMIT
+        let count = if full_zip { r.size } else if indexed { std.num.min(r.size, ZIP_TAIL) }
+            else { std.num.min(r.size, asset_prefix(file.kind)) }
+        let buf = std.bytes.Bytes.new()
+        read_into(fd, 0, count, mut buf)?
+        r.bytes_read = buf.len()
+        if prefix {
+            if indexed && count < r.size && identify(buf.view_of()) == .Zip {
+                local_zip(mut r, fd, buf.view_of(), file.kind)?
+            } else {
+                if indexed && file.kind == .Pickle && r.size > count {
+                    read_into(fd, count, std.num.min(r.size, TEXT_LIMIT) - count, mut buf)?
+                    r.bytes_read = buf.len()
+                }
+                inspect_prefix_asset(mut r, buf.view_of(), file.kind)
+            }
+            if r.scope == "full" && opts.merkle { r.hash_bytes(buf.view_of(), true) }
+            else if r.scope != "full" && (opts.full || opts.merkle) && (r.status == "ok" || r.status == "review") {
+                whole_model(mut r, fd, buf.view_of(), opts.merkle)?
+            }
+        } else {
+            r.scope = "full"
+            r.hash_bytes(buf.view_of(), opts.merkle)
+            inspect_text_asset(mut r, buf.view_of(), file.kind, file.name, files)
+        }
+    }
+    if std.sys.Fs.stat_fd(fd)? != before || std.sys.Fs.lstat(file.url)? != before {
+        r = Report { path: file.url.clone() }
+        return r.error("input.changed", "File changed during inspection, discarded the result")
+    }
+}
+
+priv fn asset_report(file: Candidate, files: std.Set<str>, opts: Options, remote: bool) -> Report
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
+    let r = Report { path: if remote { "<remote>" } else { file.url.clone() } }
+    if remote {
+        remote_asset(mut r, file, files, opts) catch {
+            RemoteError { id, message } => r.error(id, message),
+        }
+    } else {
+        local_asset(mut r, file, files, opts) catch {
+            std.sys.IoError { kind, .. } => r.error("input.io", "Cannot read model asset ($kind)"),
+        }
+    }
+    if !file.hash.is_empty() { r.declared_sha256 = .Some(file.hash.clone()) }
+    if adapter_weight(file.name, file.media) {
+        r.note("peft.weights", "info", "Adapter weights. Verify the base model and adapter provenance independently")
+    }
+    r
+}
+
+priv fn local_catalog(mut inv: Inventory, base: str, dir: str, depth: u64, mut visited: u64)
+    needs { std.sys.Fs } fails { std.sys.IoError, ModelDataError } {
+    if depth >= MAX_DEPTH { fail ModelDataError { message: "Local model directory exceeds depth limit" } }
+    let here = if dir.is_empty() { base.clone() } else { std.path.join(base, dir) }
+    if std.sys.Fs.lstat(here)?.kind != .Dir { fail ModelDataError { message: "Expected a directory without symlinks" } }
+    let list = std.sys.Fs.list_lossless(here)?
+    if !list.invalid.is_empty() { fail ModelDataError { message: "Directory has non-UTF-8 paths" } }
+    for entry in list.entries {
+        if visited == LIST_LIMIT { fail ModelDataError { message: "Too many directory entries" } }
+        visited += 1
+        let name = if dir.is_empty() { entry.name.clone() } else { "$dir/${entry.name}" }
+        if entry.kind == .Dir {
+            if entry.name != ".git" { local_catalog(mut inv, base, name, depth + 1, mut visited)? }
+            continue
+        }
+        inv.listed += 1
+        let kind = asset_kind(name)
+        if entry.kind == .File { let _ = inv.files.insert(name.clone()) }
+        inv.listing.push(ListingEntry { name: name.clone() })
+        if kind == .Unknown { remember_file(mut inv.other, name, "other"); continue }
+        let path = std.path.join(base, name)
+        inv.items.push(Candidate { kind: kind, name: move name, url: move path })
+    }
+}
+
+// OpenVINO IR stores tensor bytes in a .bin paired with its own .xml file.
+// Count those files outside the selected formats, not as malformed pickles.
+priv fn exclude_ir_data(mut inv: Inventory) {
+    let files = inv.files
+    inv.items.retain { file =>
+        if file.kind != .Pickle || !file.name.ends_with(".bin") { return true }
+        let name = std.path.file_name(file.name) ?? ""
+        if !name.starts_with("openvino_model") { return true }
+        let stem = file.name[0..file.name.len() - 4].clone()
+        !files.contains_str("${stem}.xml")
+    }
+}
+
+// Give high-value config, prompt and index files precedence over large lists
+// of quantizations. Reserve one slot for weights when there is room.
+priv fn asset_rank(kind: Asset) -> u64 {
+    match kind {
+        .Config | .Template | .System | .Messages | .Index | .Modelfile => 0,
+        .Pickle | .Keras | .Npy | .Npz | .Native | .Script | .Python => 1,
+        .Parameters => 2,
+        .Weights => 3,
+        .Graph => 4,
+        .Card => 5,
+        .Unknown => 6,
+    }
+}
+
+priv fn order_candidates(mut items: Vec<Candidate>, cap: u64) {
+    items.sort_by { a, b =>
+        let x = asset_rank(a.kind)
+        let y = asset_rank(b.kind)
+        if x < y { Ordering.Less } else if x > y { Ordering.Greater } else { std.text.cmp(a.name, b.name) }
+    }
+    if items.len() <= cap || cap == 0 { return }
+    for i in 0..items.len() {
+        if weight_asset(items[i].kind) {
+            if i >= cap { items.swap(i, cap - 1) }
+            return
+        }
+    }
+}
+
+priv fn inspect_bundle(mut out: Output, mut r: Report, mut inv: Inventory, opts: Options, remote: bool)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    exclude_ir_data(mut inv)
+    if opts.compare_inventory { out.listing = std.mem.replace(mut inv.listing, []) }
+    let stats = Bundle {
+        revision: inv.revision.clone(), listed: inv.listed, candidates: inv.items.len(),
+        bytes_read: r.bytes_read
+    }
+    order_candidates(mut inv.items, opts.model_files)
+    let weight_count: u64 = 0
+    for file in inv.items {
+        if weight_asset(file.kind) { weight_count += 1 }
+        if stats.checked + stats.failed >= opts.model_files {
+            remember_file(mut stats.unchecked, file.name, "limit", file.url)
+            continue
+        }
+        let item = if remote {
+            let used = std.num.max(stats.bytes_read, r.transfer.body_bytes)
+            let remaining = opts.model_budget - std.num.min(opts.model_budget, used)
+            if remaining == 0 || r.transfer.unmeasured_requests != 0 ||
+                ((weight_asset(file.kind) || file.kind == .Native) && stats.range_requests >= BUNDLE_RANGES) {
+                remember_file(mut stats.unchecked, file.name, "limit", file.url)
+                continue
+            }
+            let bounded = Options {
+                action: "model", bearer_env: opts.bearer_env.clone(), bearer_hf_only: true,
+                header_limit: std.num.min(opts.header_limit, remaining),
+                model_budget: remaining,
+                range_limit: BUNDLE_RANGES - stats.range_requests
+            }
+            asset_report(file, inv.files, bounded, true)
+        } else {
+            asset_report(file, inv.files, opts, false)
+        }
+        add_transfer(mut r.transfer, item.transfer)
+        stats.bytes_read += item.bytes_read
+        stats.range_requests += item.range_requests
+        if item.status == "error" || item.status == "unsupported" { stats.failed += 1 }
+        else { stats.checked += 1 }
+        if item.status == "review" { stats.review += 1 }
+        if item.status == "invalid" { stats.invalid += 1 }
+        emit(mut out, item, opts, file.name, file.media)?
+    }
+    stats.skipped = stats.candidates - stats.failed - stats.checked
+    for file in inv.outside {
+        if stats.unchecked.len() >= 16 { break }
+        stats.unchecked.push(file.clone())
+    }
+    for file in inv.other {
+        if stats.unchecked.len() >= 16 { break }
+        stats.unchecked.push(file.clone())
+    }
+    if stats.skipped > 0 {
+        out.summary.skipped += stats.skipped
+        r.error("limit.bundle", "${stats.skipped} selected files did not fit the file, Range or byte budget. Inspect them separately")
+    }
+    if weight_count == 0 && opts.compare_inventory && stats.checked > 0 {
+        r.note("model.no_weights", "info", "Only companion files were available for this comparison")
+    } else if weight_count == 0 {
+        r.error("model.no_weights", "No supported weights in this selection. Only companion files could be checked")
+    }
+    if stats.failed > 0 { r.status = "error" }
+    else if r.status == "ok" && stats.invalid > 0 { r.status = "invalid" }
+    else if r.status == "ok" && stats.review > 0 { r.status = "review" }
+    r.bundle = .Some(move stats)
+    emit(mut out, r, opts)?
+}
+
+priv fn scan_model(mut out: Output, path: str, opts: Options, literal: bool)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    let remote = !literal && url_like(path)
+    let target = if remote { model_link(path) } else { path.clone() }
+    let name = if remote {
+        public_url(target) catch { RemoteError { id, message } => return scan_error(mut out, "<remote>", id, message, opts)? }
+    } else { path.clone() }
+    let r = Report { path: name.clone() }
+    if remote && (hub_model_page(name) || starts_ascii(name, OLLAMA)) {
+        let repo = repository(name) catch {
+            RemoteError { id, message } => return scan_error(mut out, name, id, message, opts)?
+        }
+        r.format = if repo.ollama { "Ollama" } else { "Hugging Face" }
+        let inv = read_catalog(mut r, repo, opts) catch {
+            RemoteError { id, message } => { r.error(id, message); return emit(mut out, r, opts)? },
+        }
+        return inspect_bundle(mut out, mut r, mut inv, opts, true)?
+    }
+    if !remote {
+        let st = std.sys.Fs.lstat(path) catch {
+            std.sys.IoError { kind, .. } => return scan_error(mut out, name, "input.io", "Cannot stat path ($kind)", opts)?
+        }
+        if st.kind == .Dir {
+            let inv = Inventory { revision: "local" }
+            let visited: u64 = 0
+            local_catalog(mut inv, path, "", 0, mut visited) catch {
+                std.sys.IoError { kind, .. } => return scan_error(mut out, name, "input.directory", "Cannot list directory ($kind)", opts)?,
+                ModelDataError { message } => return scan_error(mut out, name, "model.inventory", message, opts)?,
+            }
+            r.format = "Local model"
+            r.scope = "inventory"
+            return inspect_bundle(mut out, mut r, mut inv, opts, false)?
+        }
+    }
+    let kind = asset_kind(name)
+    if remote && kind == .Unknown { kind = .Weights }
+    let file = Candidate { kind: kind, name: name.clone(), url: move target }
+    let leaf = std.path.file_name(name) ?? name.clone()
+    if opts.compare_inventory { out.listing.push(ListingEntry { name: leaf.clone() }) }
+    emit(mut out, asset_report(file, std.Set.new(), opts, remote), opts, leaf)?
+}

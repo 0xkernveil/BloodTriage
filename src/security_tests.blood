@@ -1,0 +1,42 @@
+namespace triage
+
+test "stealth recognition covers boundaries and ignores ordinary joiners" {
+    assert has_unicode_tags(b"\xf3\xa0\x80\x80")
+    assert has_unicode_tags(b"\xf3\xa0\x81\xbf")
+    assert !has_unicode_tags(b"\xf3\xa0\x82\x80")
+    assert !has_unicode_tags(b"\xf3\xa0\x81")
+    assert zero_width_run(b"\xe2\x80\x8b\xe2\x81\xa0\xef\xbb\xbf")
+    assert !zero_width_run(b"\xe2\x80\x8b\xe2\x80\x8b")
+    assert !zero_width_run(b"\xe2\x80\x8dA\xe2\x80\x8dB\xe2\x80\x8d")
+}
+
+test "object detection follows the dtype position in nested records" {
+    let pos: u64 = 0
+    let a = npy_dtype("[('O', '<f4'), ('object', '|u1', (2,))]", mut pos, 0)?
+    assert !a.object && a.width == 6
+    pos = 0
+    assert npy_dtype("[('nested', [('x', '|O')])]", mut pos, 0)?.object
+    assert (try npy_product(2, std.u64.MAX)).is_err()
+    pos = 0
+    assert (try npy_dtype("['O']", mut pos, 0)).is_err()
+}
+
+test "sparse selection limits access to checked ZIP offsets" {
+    let raw = b"PK\x05\x06\x00\x00\x00\x00\x01\x00\x01\x00\xff\xff\xff\xff\xff\xff\xff\xff\x00\x00"
+    assert (try directory_location(raw, 0)).is_err()
+    let record = ZipRecord { name: "test", start: 5, limit: 32, plain: std.u64.MAX, compressed: 90,
+        flags: 0, method: 8, crc: 0, part: .Data }
+    assert (try member_length(record)).is_err()
+    let r = Report { path: "test", size: 8388608, bytes_read: TEXT_LIMIT }
+    let scan = begin_zip_walk(mut r, .Keras)
+    assert !zip_needs_bytes(mut r, mut scan, b"")
+    assert r.exit_code(3) == 2
+}
+
+test "Keras module boundaries and configurable adapter provenance" {
+    assert keras_builtin("keras.layers") && keras_builtin("tensorflow.keras.layers")
+    assert !keras_builtin("kerasx.layers") && !keras_builtin("tensorflow.kerasx.layers")
+    assert adapter_base("org/base") && !adapter_base("../other") && !adapter_base("file:///data")
+    assert adapter_weight("parent/adapter_model-00001-of-00002.safetensors")
+    assert !adapter_weight("adapter_model.safetensors.index.json")
+}

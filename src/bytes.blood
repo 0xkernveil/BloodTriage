@@ -1,0 +1,101 @@
+namespace triage
+
+@derive(Copy, Eq)
+pub enum Kind { Elf, Pe, Mach, Universal, Gguf, Safetensors, Zip, Tar, Unknown }
+
+@budget(max_heap_allocs: 0)
+priv fn identify(b: [u8]) -> Kind {
+    if b.len() >= 4 {
+        match std.bytes.load_u32_le(b, 0) {
+            binfmt.ELF_MAGIC => return .Elf,
+            gguf.MAGIC_LE => return .Gguf,
+            binfmt.MH_MAGIC_64 => return .Mach,
+            0xbebafeca => {
+                // Java class files share the big-endian FAT_MAGIC. A JVM
+                // major version cannot be a supported count of Mach slices.
+                if b.len() >= 11 {
+                    let major = std.bytes.load_u16_be(b, 6)
+                    let pool = std.bytes.load_u16_be(b, 8)
+                    if major >= 45 && major <= 100 && pool > 1 && b[10] > 0 && b[10] <= 20 {
+                        return .Unknown
+                    }
+                }
+                return .Universal
+            },
+            0xcafebabe | 0xcafebabf | 0xbfbafeca => return .Universal,
+            0x04034b50 | 0x06054b50 | 0x08074b50 => return .Zip,
+            _ => (),
+        }
+    }
+    if b.len() >= 2 && b[0] == 77 && b[1] == 90 { return .Pe }
+    if b.len() >= 262 && std.bytes.eq(b[257..262], "ustar") { return .Tar }
+    .Unknown
+}
+
+pub fn Kind.label(kind: Kind) -> str {
+    match kind {
+        .Elf => "ELF64",
+        .Pe => "PE",
+        .Mach => "Mach-O64",
+        .Universal => "Mach-O Universal",
+        .Gguf => "GGUF",
+        .Safetensors => "Safetensors",
+        .Zip => "ZIP",
+        .Tar => "TAR",
+        .Unknown => "unknown",
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn fits(b: [u8], at: u64, n: u64) -> bool {
+    at <= b.len() && n <= b.len() - at
+}
+
+@budget(max_heap_allocs: 0)
+priv fn entropy(b: [u8]) -> f64 {
+    if b.len() < 2 { return 0.0 }
+    let counts: [u64; 256] = [0; 256]
+    let b1: [u64; 256] = [0; 256]
+    let b2: [u64; 256] = [0; 256]
+    let b3: [u64; 256] = [0; 256]
+    let i: u64 = 0
+    while i + 4 <= b.len() {
+        counts[b[i].to_u64()] += 1
+        b1[b[i + 1].to_u64()] += 1
+        b2[b[i + 2].to_u64()] += 1
+        b3[b[i + 3].to_u64()] += 1
+        i += 4
+    }
+    for v in b[i..b.len()] { counts[v.to_u64()] += 1 }
+    for j in 0..256 { counts[j] += b1[j] + b2[j] + b3[j] }
+    let value: f64 = 0.0
+    let n = b.len().to_f64()
+    for c in counts {
+        if c > 0 {
+            let p = c.to_f64() / n
+            value -= p * p.log2()
+        }
+    }
+    (value * 1000.0).round() / 1000.0
+}
+
+priv fn hex_digest(bytes: [u8; 32]) -> str {
+    let d = merkle.Digest { bytes: bytes }
+    d.to_hex()
+}
+
+priv fn digest(b: [u8]) -> str { hex_digest(std.crypto.sha256(b)) }
+
+pub fn Report.hash_bytes(mut r: Report, b: [u8], tree: bool) {
+    r.sha256 = .Some(digest(b))
+    if tree {
+        let h = merkle.RootHasher.new(.Sha256)
+        let at: u64 = 0
+        while at < b.len() {
+            let end = std.num.min(b.len(), at + MIB)
+            h.push_leaf(b[at..end])
+            at = end
+        }
+        r.merkle_sha256 = .Some(h.root().to_hex())
+    }
+}

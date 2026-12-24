@@ -1,0 +1,215 @@
+namespace triage
+
+// Sparse ZIP/ZIP64 reader for model metadata. Bound the directory, select
+// entries by validated names and check each selected local header before
+// decoding. Nonselected tensor entries are never inflated or extracted.
+priv const ZIP_TAIL: u64 = 131072
+priv const ZIP_DIRECTORY_LIMIT: u64 = 524288
+priv struct ZipIssue {
+    priv id: str = "model.zip_directory"
+    priv message: str = "Malformed ZIP directory or inconsistent member record"
+    priv incomplete: bool = false
+}
+
+@derive(Copy)
+priv struct ZipDirectory { priv start: u64, priv size: u64, priv count: u64 }
+
+priv struct ZipRecord {
+    priv name: str
+    priv start: u64
+    priv limit: u64 = 0
+    priv compressed: u64
+    priv plain: u64
+    priv flags: u16
+    priv method: u16
+    priv crc: u32
+    priv part: ZipPart
+    priv zip64: bool = false
+}
+
+priv fn directory_location(tail: [u8], offset: u64) -> ZipDirectory fails { ZipIssue } {
+    if tail.len() < 22 { fail ZipIssue {} }
+    let at = tail.len() - 22
+    loop {
+        if std.bytes.load_u32_le(tail, at) == 0x06054b50 &&
+            at + 22 + std.bytes.load_u16_le(tail, at + 20).to_u64() == tail.len() { break }
+        if at == 0 { fail ZipIssue {} }
+        at -= 1
+    }
+    if std.bytes.load_u32_le(tail, at + 4) != 0 ||
+        std.bytes.load_u16_le(tail, at + 8) != std.bytes.load_u16_le(tail, at + 10) { fail ZipIssue {} }
+    let count = std.bytes.load_u16_le(tail, at + 10).to_u64()
+    let size = std.bytes.load_u32_le(tail, at + 12).to_u64()
+    let start = std.bytes.load_u32_le(tail, at + 16).to_u64()
+    let end = offset + at
+    if at >= 20 && std.bytes.load_u32_le(tail, at - 20) == 0x07064b50 {
+        end = std.bytes.load_u64_le(tail, at - 12)
+        if std.bytes.load_u32_le(tail, at - 16) != 0 || std.bytes.load_u32_le(tail, at - 4) != 1 ||
+            end < offset || !fits(tail, end - offset, 76) { fail ZipIssue {} }
+        let p = end - offset
+        if p + 76 > at || std.bytes.load_u32_le(tail, p) != 0x06064b50 ||
+            std.bytes.load_u64_le(tail, p + 4) != at - p - 32 ||
+            std.bytes.load_u64_le(tail, p + 16) != 0 ||
+            std.bytes.load_u64_le(tail, p + 24) != std.bytes.load_u64_le(tail, p + 32) { fail ZipIssue {} }
+        let n64 = std.bytes.load_u64_le(tail, p + 32)
+        let size64 = std.bytes.load_u64_le(tail, p + 40)
+        let start64 = std.bytes.load_u64_le(tail, p + 48)
+        if (count != 65535 && count != n64) || (start != 0xffffffff && start != start64) ||
+            (size != 0xffffffff && size != size64) { fail ZipIssue {} }
+        count = n64
+        start = start64
+        size = size64
+    }
+    if count > MEMBER_LIMIT || size > ZIP_DIRECTORY_LIMIT {
+        fail ZipIssue { id: "limit.model_zip", message: "ZIP directory exceeds 4096 entries or 512 KiB", incomplete: true }
+    }
+    if count == 0 || count > size / 46 || start > end || size != end - start { fail ZipIssue {} }
+    ZipDirectory { start: start, size: size, count: count }
+}
+
+priv fn zip64_field(extra: [u8], mut p: u64) -> u64 fails { ZipIssue } {
+    if !fits(extra, p, 8) { fail ZipIssue {} }
+    p += 8
+    std.bytes.load_u64_le(extra, p - 8)
+}
+
+priv fn zip_sizes(extra: [u8], mut plain: u64, mut compressed: u64, mut offset: u64) fails { ZipIssue } {
+    if plain != 0xffffffff && compressed != 0xffffffff && offset != 0xffffffff { return }
+    let p: u64 = 0
+    while fits(extra, p, 4) {
+        let field = std.bytes.load_u16_le(extra, p)
+        let n = std.bytes.load_u16_le(extra, p + 2).to_u64()
+        p += 4
+        if !fits(extra, p, n) { fail ZipIssue {} }
+        if field == 1 {
+            let b = extra[p..p + n]
+            let i: u64 = 0
+            if plain == 0xffffffff { plain = zip64_field(b, mut i)? }
+            if compressed == 0xffffffff { compressed = zip64_field(b, mut i)? }
+            if offset == 0xffffffff { offset = zip64_field(b, mut i)? }
+            return
+        }
+        p += n
+    }
+    fail ZipIssue {}
+}
+
+priv fn directory_records(mut r: Report, mut z: ModelZip, dir: ZipDirectory, data: [u8]) -> Vec<ZipRecord> fails { ZipIssue } {
+    if data.len() != dir.size { fail ZipIssue {} }
+    let records: Vec<ZipRecord> = []
+    let names: std.Set<str> = std.Set.new()
+    let p: u64 = 0
+    for _ in 0..dir.count {
+        if !fits(data, p, 46) || std.bytes.load_u32_le(data, p) != 0x02014b50 { fail ZipIssue {} }
+        let flags = std.bytes.load_u16_le(data, p + 8)
+        let method = std.bytes.load_u16_le(data, p + 10)
+        let crc = std.bytes.load_u32_le(data, p + 16)
+        let compressed = std.bytes.load_u32_le(data, p + 20).to_u64()
+        let plain = std.bytes.load_u32_le(data, p + 24).to_u64()
+        let n = std.bytes.load_u16_le(data, p + 28).to_u64()
+        let ext = std.bytes.load_u16_le(data, p + 30).to_u64()
+        let note = std.bytes.load_u16_le(data, p + 32).to_u64()
+        let start = std.bytes.load_u32_le(data, p + 42).to_u64()
+        if std.bytes.load_u16_le(data, p + 34) != 0 || n == 0 || n > 4096 ||
+            !fits(data, p + 46, n + ext + note) { fail ZipIssue {} }
+        let name = std.text.from_utf8_slice(data[p + 46..p + 46 + n]) ?? (fail ZipIssue {})
+        if !names.insert(name.clone()) { fail ZipIssue {} }
+        let part = choose_member(mut r, mut z, name)
+        if part != .Skip && (std.bytes.load_u32_le(data, p + 38) >> 16) & 0xf000 == 0xa000 {
+            fail ZipIssue { id: "model.archive_path", message: "Selected ZIP member is a symlink" }
+        }
+        let wide = plain == 0xffffffff || compressed == 0xffffffff
+        p += 46 + n
+        zip_sizes(data[p..p + ext], mut plain, mut compressed, mut start)?
+        if start > dir.start || compressed > dir.start - start || (method == 0 && plain != compressed) { fail ZipIssue {} }
+        if (flags & 0xf7f1) != 0 || (method != 0 && method != 8) {
+            fail ZipIssue { id: "model.zip_feature", message: "Unsupported or encrypted ZIP record", incomplete: true }
+        }
+        records.push(ZipRecord {
+            name: move name, start: start, compressed: compressed, plain: plain, flags: flags,
+            method: method, crc: crc, part: part, zip64: wide
+        })
+        p += ext + note
+    }
+    if p != dir.size { fail ZipIssue {} }
+    records.sort_by { a, b =>
+        if a.start < b.start { Ordering.Less } else if a.start > b.start { Ordering.Greater } else { Ordering.Equal }
+    }
+    for i in 0..records.len() {
+        let end = if i + 1 == records.len() { dir.start } else { records[i + 1].start }
+        let room = end - records[i].start
+        if records[i].compressed > room || 30 + records[i].name.len() > room - records[i].compressed { fail ZipIssue {} }
+        records[i].limit = end
+    }
+    records.retain { record => record.part != .Skip }
+    records
+}
+
+priv fn stored_array(rec: ZipRecord) -> bool {
+    rec.method == 0 && (rec.part == .Array || rec.part == .ArrayProbe)
+}
+
+priv fn selected_bytes(rec: ZipRecord) -> u64 {
+    if stored_array(rec) { std.num.min(NPY_LIMIT, rec.compressed) } else { rec.compressed }
+}
+
+priv fn member_length(rec: ZipRecord) -> u64 fails { ZipIssue } {
+    let n = selected_bytes(rec)
+    if n > TEXT_LIMIT || (rec.plain > TEXT_LIMIT && !stored_array(rec)) {
+        fail ZipIssue { id: "limit.model_zip", message: "Selected ZIP entry exceeds its inspection budget", incomplete: true }
+    }
+    // A local extra field can occupy up to 65535 bytes, a descriptor up to 24.
+    std.num.min(rec.limit - rec.start, 30 + rec.name.len() + 65535 + n + 24)
+}
+
+priv fn zip_descriptor(b: [u8], end: u64, wide: bool, rec: ZipRecord) -> bool {
+    if !fits(b, end, 12) { return false }
+    let p = end
+    if std.bytes.load_u32_le(b, p) == 0x08074b50 { p += 4 }
+    if !fits(b, p, 12) || std.bytes.load_u32_le(b, p) != rec.crc { return false }
+    if wide {
+        return fits(b, p, 20) && std.bytes.load_u64_le(b, p + 4) == rec.compressed &&
+            std.bytes.load_u64_le(b, p + 12) == rec.plain
+    }
+    std.bytes.load_u32_le(b, p + 4).to_u64() == rec.compressed && std.bytes.load_u32_le(b, p + 8).to_u64() == rec.plain
+}
+
+priv fn selected_record(mut r: Report, mut z: ModelZip, rec: ZipRecord, data: [u8]) fails { ZipIssue } {
+    if !fits(data, 0, 30) || std.bytes.load_u32_le(data, 0) != 0x04034b50 ||
+        std.bytes.load_u16_le(data, 6) != rec.flags || std.bytes.load_u16_le(data, 8) != rec.method { fail ZipIssue {} }
+    let len = std.bytes.load_u16_le(data, 26).to_u64()
+    let start = 30 + len + std.bytes.load_u16_le(data, 28).to_u64()
+    let n = selected_bytes(rec)
+    if len != rec.name.len() || !fits(data, start, n) || !std.bytes.eq(data[30..30 + len], rec.name) ||
+        start > rec.limit - rec.start || rec.compressed > rec.limit - rec.start - start { fail ZipIssue {} }
+    let compressed = std.bytes.load_u32_le(data, 18).to_u64()
+    let plain = std.bytes.load_u32_le(data, 22).to_u64()
+    let wide = rec.zip64 || compressed == 0xffffffff || plain == 0xffffffff
+    if rec.flags & 8 == 0 {
+        let unused: u64 = 0
+        zip_sizes(data[30 + len..start], mut plain, mut compressed, mut unused)?
+        if compressed != rec.compressed || plain != rec.plain { fail ZipIssue {} }
+        if std.bytes.load_u32_le(data, 14) != rec.crc {
+            if rec.part == .Data { fail ZipIssue { id: "pickle.zip_crc", message: "data.pkl checksum mismatch" } }
+            fail ZipIssue {}
+        }
+    } else if n == rec.compressed && !zip_descriptor(data, start + n, wide, rec) { fail ZipIssue {} }
+    let raw = data[start..start + n]
+    if n < rec.compressed {
+        if member_budget(mut r, mut z, n) { consume_member(mut r, mut z, rec.part, raw, rec.plain) }
+        return
+    }
+    if !member_budget(mut r, mut z, rec.plain) { return }
+    let bytes = std.bytes.Bytes.with_capacity(n)
+    bytes.push_bytes(raw)
+    let archive = zip.Archive.new()
+    let entry = zip.Entry {
+        path: rec.name.clone(), crc32: rec.crc, uncompressed_size: rec.plain,
+        method: if rec.method == 0 { .Stored } else { .Deflated }, raw_compressed: bytes.into_vec()
+    }
+    if (try archive.put_entry(move entry)) is .Err(e) { return zip_failure(mut r, e) }
+    let decoded = match (try archive.bytes_at(0, zip.Options { max_inflate_bytes: TEXT_LIMIT })) {
+        .Ok(v) => move v, .Err(e) => return zip_failure(mut r, e),
+    }
+    consume_member(mut r, mut z, rec.part, decoded.view_of(), rec.plain)
+}

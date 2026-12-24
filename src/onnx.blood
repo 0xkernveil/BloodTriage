@@ -1,0 +1,326 @@
+namespace triage
+
+// ONNX metadata walk. A field length is checked against its enclosing message,
+// not just the input size. The next window can begin *after* a large raw_data
+// field. Nothing in external_data becomes a filesystem or network operation.
+priv const GRAPH_WINDOW: u64 = 262144
+priv const GRAPH_RANGES: u64 = 64
+priv const GRAPH_STEP: u64 = 32768
+
+@derive(Copy, Eq)
+priv enum GraphPart { Model, Training, Function, Graph, Node, Attribute, Sparse, Tensor, Skip }
+
+@derive(Copy)
+priv struct GraphFrame {
+    priv part: GraphPart
+    priv end: u64
+    priv has_op: bool = false
+    priv has_domain: bool = false
+    priv has_data: bool = false
+    priv has_location: bool = false
+    priv location_kind: Option<u64> = .None
+    priv offset: Option<u64> = .None
+    priv length: Option<u64> = .None
+}
+
+priv struct GraphWalk {
+    priv frames: Vec<GraphFrame> = []
+    priv at: u64 = 0
+    priv fields: u64 = 0
+    priv version: u64 = 0
+    priv graph: bool = false
+    priv nodes: u64 = 0
+    priv custom: u64 = 0
+    priv extensions: u64 = 0
+    priv tensors: u64 = 0
+    priv external: u64 = 0
+    priv missing: u64 = 0
+    priv unsafe_paths: u64 = 0
+    priv basepaths: u64 = 0
+    priv dir: str = ""
+}
+
+priv struct GraphError { priv id: str = "onnx.structure", priv message: str }
+
+priv fn graph_start(size: u64, name: str) -> GraphWalk {
+    let walk = GraphWalk {}
+    walk.frames.push(GraphFrame { part: .Model, end: size })
+    if std.bytes.rfind_byte(name, '/') is .Some(pos) { walk.dir = name[0..pos + 1].clone() }
+    walk
+}
+
+priv fn wire_number(b: [u8], mut at: u64) -> u64 fails { GraphError } {
+    let value: u64 = 0
+    for i in 0..10 {
+        if at == b.len() || (i == 9 && b[at] > 1) { break }
+        let byte = b[at]
+        at += 1
+        value |= (byte & 127).to_u64() << (i * 7)
+        if byte < 128 { return value }
+    }
+    fail GraphError { message: "Invalid or incomplete Protobuf varint" }
+}
+
+@derive(Copy)
+priv struct WireField {
+    priv id: u64
+    priv wire: u64
+    priv head: u64
+    priv len: u64
+    priv number: u64
+}
+
+// Up to 10 bytes each for field key and scalar or extent. Group fields
+// are not used in the ONNX schema and are rejected.
+priv fn wire_field(b: [u8], remaining: u64) -> WireField fails { GraphError } {
+    let at: u64 = 0
+    let tag = wire_number(b, mut at)?
+    let id = tag >> 3
+    let wire = tag & 7
+    if id == 0 || id >= (1u64 << 29) { fail GraphError { message: "Invalid Protobuf field ID" } }
+    let number = if wire == 0 || wire == 2 { wire_number(b, mut at)? } else { 0u64 }
+    let n = match wire {
+        0 => 0u64, 1 => 8u64, 2 => number, 5 => 4u64,
+        _ => fail GraphError { message: "Unsupported Protobuf wire type" },
+    }
+    if at > remaining || n > remaining - at { fail GraphError { message: "Field exceeds its enclosing ONNX message" } }
+    WireField { id: id, wire: wire, head: at, len: n, number: number }
+}
+
+// Field numbers follow onnx/onnx.proto. Include tensors in subgraphs,
+// attributes, sparse initializers, local functions and training graphs.
+priv fn graph_child(part: GraphPart, id: u64) -> GraphPart {
+    match part {
+        .Model => match id { 7 => .Graph, 20 => .Training, 25 => .Function, _ => .Skip },
+        .Training => if id == 1 || id == 2 { .Graph } else { .Skip },
+        .Function => match id { 7 => .Node, 11 => .Attribute, _ => .Skip },
+        .Graph => match id { 1 => .Node, 5 => .Tensor, 15 => .Sparse, _ => .Skip },
+        .Sparse => if id == 1 || id == 2 { .Tensor } else { .Skip },
+        .Node => if id == 5 { .Attribute } else { .Skip },
+        .Attribute => match id {
+            5 | 10 => .Tensor, 6 | 11 => .Graph, 22 | 23 => .Sparse, _ => .Skip,
+        },
+        _ => .Skip,
+    }
+}
+
+priv fn external_pair(b: [u8]) -> (str, str) fails { GraphError } {
+    let bad = GraphError { id: "onnx.external", message: "Expected exactly one UTF-8 key/value pair in external_data" }
+    let key: Option<str> = .None
+    let value: Option<str> = .None
+    let at: u64 = 0
+    while at < b.len() {
+        let f = wire_field(b[at..b.len()], b.len() - at)?
+        at += f.head
+        if f.wire != 2 || f.len > 4096 { fail bad }
+        let text = std.text.from_utf8_slice(b[at..at + f.len]) ?? (fail bad)
+        if f.id == 1 && key.is_none() { key = .Some(move text) }
+        else if f.id == 2 && value.is_none() { value = .Some(move text) }
+        else { fail bad }
+        at += f.len
+    }
+    (key ?? (fail bad), value ?? (fail bad))
+}
+
+priv fn graph_external(mut walk: GraphWalk, mut t: GraphFrame, b: [u8], files: std.Set<str>) fails { GraphError } {
+    let (key, value) = external_pair(b)?
+    let bad = GraphError { id: "onnx.external", message: "Repeated or invalid ONNX external data field" }
+    if key == "location" {
+        if t.has_location { fail bad }
+        t.has_location = true
+        walk.external += 1
+        if !safe_relative(value) || value.contains("?") || value.contains("#") || has_bidi(value) {
+            walk.unsafe_paths += 1
+        } else if !files.is_empty() && !files.contains_str("${walk.dir}$value") { walk.missing += 1 }
+    } else if key == "basepath" {
+        if !value.is_empty() { walk.basepaths += 1 }
+    } else if key == "offset" || key == "length" {
+        let n = decimal(value) catch { RemoteError { .. } => fail bad }
+        if n > 0x7fffffffffffffff { fail bad }
+        if key == "offset" && t.offset.is_none() { t.offset = .Some(n) }
+        else if key == "length" && t.length.is_none() { t.length = .Some(n) }
+        else { fail bad }
+    }
+}
+
+priv fn finish_graph_frame(frame: GraphFrame) fails { GraphError } {
+    if frame.part == .Node && !frame.has_op { fail GraphError { message: "Missing ONNX node operator" } }
+    if frame.part != .Tensor { return }
+    let external = (frame.location_kind ?? 0) == 1
+    if frame.has_location != external || (external && frame.has_data) ||
+        (!external && (frame.offset.is_some() || frame.length.is_some())) ||
+        (frame.offset ?? 0) + (frame.length ?? 0) > 0x7fffffffffffffff {
+        fail GraphError { id: "onnx.external", message: "Inconsistent external tensor location, storage type or range" }
+    }
+}
+
+priv fn graph_scalar(mut walk: GraphWalk, mut frame: GraphFrame, f: WireField, body: [u8], files: std.Set<str>)
+    fails { GraphError } {
+    let bad = GraphError { message: "Duplicate, invalid or mistyped ONNX field" }
+    if frame.part == .Model && f.id == 1 {
+        if f.wire != 0 || f.number == 0 || f.number > 0x7fffffffffffffff || walk.version != 0 { fail bad }
+        walk.version = f.number
+    } else if frame.part == .Node && (f.id == 4 || f.id == 7) {
+        if f.wire != 2 || !std.bytes.is_valid_utf8(body) { fail bad }
+        if f.id == 4 {
+            if frame.has_op || body.len() == 0 { fail bad }
+            frame.has_op = true
+            walk.nodes += 1
+        } else {
+            if frame.has_domain { fail bad }
+            frame.has_domain = true
+            if body.len() > 0 && !std.bytes.eq(body, "ai.onnx") && !std.bytes.eq(body, "ai.onnx.ml") &&
+                !std.bytes.eq(body, "ai.onnx.preview.training") {
+                if std.bytes.eq(body, "com.microsoft") || std.bytes.eq(body, "com.microsoft.nchwc") {
+                    walk.extensions += 1
+                } else { walk.custom += 1 }
+            }
+        }
+    } else if frame.part == .Tensor {
+        if f.id == 13 {
+            if f.wire != 2 { fail bad }
+            graph_external(mut walk, mut frame, body, files)?
+        } else if f.id == 14 {
+            if f.wire != 0 || f.number > 1 || frame.location_kind.is_some() { fail bad }
+            frame.location_kind = .Some(f.number)
+        } else if (f.id >= 4 && f.id <= 7) || (f.id >= 9 && f.id <= 11) { frame.has_data = true }
+    }
+}
+
+// Stop at the next field header if a window ends mid-header or mid-string.
+// Large unneeded payloads advance the offset without allocating their length.
+priv fn graph_window(mut walk: GraphWalk, start: u64, raw: [u8], files: std.Set<str>) fails { GraphError } {
+    let limit = GraphError { id: "limit.onnx", message: "ONNX depth, field count or string exceeds the metadata budget" }
+    while !walk.frames.is_empty() {
+        let index = walk.frames.len() - 1
+        let frame = walk.frames[index]
+        if walk.at == frame.end {
+            finish_graph_frame(frame)?
+            walk.frames.truncate(index)
+            continue
+        }
+        let pos = walk.at - start
+        let remaining = frame.end - walk.at
+        if !fits(raw, pos, std.num.min(20, remaining)) { return }
+        let slice = raw[pos..std.num.min(raw.len(), pos + remaining)]
+        let f = wire_field(slice, remaining)?
+        let need = (frame.part == .Node && (f.id == 4 || f.id == 7)) || (frame.part == .Tensor && f.id == 13)
+        if need && f.len > 8224 { fail limit }
+        if need && !fits(slice, f.head, f.len) { return }
+        if walk.fields >= 500000 { fail limit }
+        walk.fields += 1
+        let child = graph_child(frame.part, f.id)
+        walk.at += f.head
+        if child != .Skip {
+            if f.wire != 2 { fail GraphError { message: "Expected length-delimited ONNX message" } }
+            if walk.frames.len() >= 32 { fail limit }
+            if frame.part == .Model && child == .Graph {
+                if walk.graph { fail GraphError { message: "Multiple primary ONNX graphs" } }
+                walk.graph = true
+            }
+            if child == .Tensor { walk.tensors += 1 }
+            walk.frames.push(GraphFrame { part: child, end: walk.at + f.len })
+        } else {
+            let n = if need { f.len } else { 0u64 }
+            graph_scalar(mut walk, mut frame, f, slice[f.head..f.head + n], files)?
+            walk.frames[index] = frame
+            walk.at += f.len
+        }
+    }
+    if walk.version == 0 || !walk.graph { fail GraphError { message: "Missing ONNX IR version or graph" } }
+}
+
+priv fn graph_result(mut r: Report, walk: GraphWalk, inventory: bool) {
+    if walk.custom > 0 {
+        r.note("onnx.custom_domain", "warning", "${walk.custom} nodes use additional operator domains. Check their runtime or model-local implementations")
+    }
+    if walk.extensions > 0 {
+        r.note("onnx.runtime_extension", "info", "${walk.extensions} nodes reference Microsoft runtime extensions")
+    }
+    if walk.unsafe_paths > 0 {
+        r.invalid("onnx.external_path", "${walk.unsafe_paths} unsafe external data paths. No external files were opened")
+    }
+    if walk.basepaths > 0 {
+        r.note("onnx.basepath", "warning", "Serialized external tensor base directory. Verify the intended storage root")
+    }
+    if walk.missing > 0 {
+        r.invalid("onnx.external_missing", "${walk.missing} tensor references missing from the inventory")
+    }
+    if walk.external > 0 && !inventory {
+        r.note("onnx.external_only", "info", "No directory inventory supplied. External file presence was not checked")
+    }
+    if walk.frames.is_empty() && walk.graph && walk.version > 0 {
+        r.note("onnx.graph", "info", "IR ${walk.version}, ${walk.nodes} nodes, ${walk.tensors} tensors, ${walk.external} external references. Metadata only")
+    }
+}
+
+// A complete walk can touch a fraction of the file. A short read, failed
+// validator or exhausted budget is never reported as a successful inspection.
+priv fn consume_graph(mut r: Report, mut walk: GraphWalk, start: u64, raw: [u8], files: std.Set<str>) -> bool {
+    r.format = "ONNX"
+    r.scope = "metadata"
+    if start == 0 && raw.len() == r.size {
+        r.scope = "full"
+        r.sha256 = .Some(digest(raw))
+    }
+    if start == 0 && raw.len() < r.size { r.fingerprint("prefix", raw) }
+    if start == 0 && lfs_pointer(raw) {
+        r.error("model.lfs_pointer", "Only a Git LFS pointer was available")
+        return true
+    }
+    graph_window(mut walk, start, raw, files) catch {
+        GraphError { id, message } => {
+            if id == "limit.onnx" { r.error(id, message) } else { r.invalid(id, message) }
+            return true
+        },
+    }
+    if walk.frames.is_empty() { return true }
+    if walk.at <= start {
+        r.error("limit.onnx", "Could not read the next ONNX metadata field")
+        return true
+    }
+    false
+}
+
+priv fn remote_graph(mut r: Report, file: Candidate, files: std.Set<str>, opts: Options)
+    needs { std.sys.Process, std.sys.Fs, std.sys.Env } fails { RemoteError } {
+    let src = remote_source(file.url, opts)?
+    let buf = std.bytes.Bytes.new()
+    request_range(mut src, mut r, 0, GRAPH_WINDOW, mut buf)?
+    let walk = graph_start(r.size, file.name)
+    defer graph_result(mut r, walk, !files.is_empty())
+    let start: u64 = 0
+    let limit = std.num.min(opts.header_limit, TEXT_LIMIT)
+    while !consume_graph(mut r, mut walk, start, buf.view_of(), files) {
+        if r.range_requests >= GRAPH_RANGES || r.bytes_read >= limit {
+            return r.error("limit.onnx", "ONNX metadata needs more than the remote byte or request budget. Try a local scan")
+        }
+        buf.clear()
+        // Graphs with many embedded tensors have short metadata runs
+        // between their payloads. Reduce overfetch when skipping a gap.
+        let n = if walk.at > start + GRAPH_WINDOW { GRAPH_STEP } else { GRAPH_WINDOW }
+        start = walk.at
+        request_range(mut src, mut r, start, std.num.min(limit - r.bytes_read, n), mut buf)?
+    }
+}
+
+priv fn local_graph(mut r: Report, fd: std.os.Fd, name: str, files: std.Set<str>, opts: Options)
+    needs { std.sys.Fs } fails { std.sys.IoError } {
+    let buf = std.bytes.Bytes.new()
+    let walk = graph_start(r.size, name)
+    defer graph_result(mut r, walk, !files.is_empty())
+    let start: u64 = 0
+    while true {
+        if r.bytes_read >= opts.header_limit { return r.error("limit.onnx", "ONNX metadata exceeds the local header budget") }
+        buf.clear()
+        let n = std.num.min(GRAPH_WINDOW, std.num.min(r.size - start, opts.header_limit - r.bytes_read))
+        read_into(fd, start, n, mut buf)?
+        r.bytes_read += n
+        if consume_graph(mut r, mut walk, start, buf.view_of(), files) { break }
+        start = walk.at
+    }
+    if r.scope == "full" && opts.merkle { r.hash_bytes(buf.view_of(), true) }
+    else if r.scope != "full" && (opts.full || opts.merkle) && (r.status == "ok" || r.status == "review") {
+        whole_model(mut r, fd, b"", opts.merkle)?
+    }
+}

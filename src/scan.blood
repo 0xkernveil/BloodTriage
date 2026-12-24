@@ -1,0 +1,57 @@
+namespace triage
+
+priv const MAX_PATHS: u64 = 100000
+priv const MAX_DEPTH: u64 = 64
+
+priv fn scan_error(mut out: Output, path: str, id: str, message: str, opts: Options)
+    needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let r = Report { path: path.clone() }
+    r.error(id, message)
+    emit(mut out, r, opts)?
+}
+
+priv fn walk(mut out: Output, mut scratch: std.bytes.Bytes, path: str, depth: u64, opts: Options)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+    if out.visited >= MAX_PATHS {
+        if out.visited == MAX_PATHS {
+            out.visited += 1
+            scan_error(mut out, path, "limit.paths", "Scan exceeded $MAX_PATHS paths", opts)?
+        }
+        return
+    }
+    out.visited += 1
+    let st = std.sys.Fs.lstat(path) catch {
+        std.sys.IoError { kind, .. } => return scan_error(mut out, path, "input.io", "Cannot stat path ($kind)", opts)?
+    }
+    if st.kind == .Dir {
+        if depth >= MAX_DEPTH { return scan_error(mut out, path, "limit.depth", "Directory depth limit reached", opts)? }
+        let listing = std.sys.Fs.list_lossless(path) catch {
+            std.sys.IoError { kind, .. } => return scan_error(mut out, path, "input.directory", "Cannot read directory ($kind)", opts)?
+        }
+        if !listing.invalid.is_empty() {
+            scan_error(mut out, path, "input.encoding", "${listing.invalid.len()} non-UTF-8 paths skipped", opts)?
+            out.summary.skipped += listing.invalid.len()
+        }
+        listing.entries.sort_by { a, b => std.text.cmp(a.name, b.name) }
+        for entry in listing.entries {
+            if out.visited > MAX_PATHS { break }
+            if entry.kind == .File || entry.kind == .Dir {
+                walk(mut out, mut scratch, std.path.join(path, entry.name), depth + 1, opts)?
+            } else { out.summary.skipped += 1 }
+        }
+        return
+    }
+    if depth != 0 && st.kind != .File {
+        out.summary.skipped += 1
+        return
+    }
+    let item = load_into(path, opts, mut scratch)
+    if depth != 0 && item.report.status == "unsupported" && item.report.format == "unknown" {
+        out.summary.skipped += 1
+        return
+    }
+    if item.archive_bytes.len() > 0 {
+        inspect_archive(mut out, mut item.report, item.archive_bytes.view_of(), opts)?
+    }
+    emit(mut out, item.report, opts)?
+}

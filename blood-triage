@@ -1,0 +1,8 @@
+#!/bin/sh
+set -eu
+root=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+if [ ! -x "$root/build/blood-triage" ]; then
+  echo "Build first with 'make bootstrap && make' in $root" >&2
+  exit 2
+fi
+exec "$root/build/blood-triage" "$@"

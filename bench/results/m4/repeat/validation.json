@@ -1,0 +1,17 @@
+{
+  "mixed-10": {
+    "files": 1730,
+    "images": 2100,
+    "sections": 39020,
+    "imports": 165720,
+    "libraries": 4670,
+    "projection_sha256": "96d6c460468272711b86040f0a8af7bc6c90dfd36051f4ec378d231548eb9639",
+    "output_bytes": {
+      "bt": 8087590,
+      "lief-cc": 4668100,
+      "object": 4668100,
+      "lief-py": 4668100,
+      "lief-warm": 4668100
+    }
+  }
+}

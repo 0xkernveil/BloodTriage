@@ -1,0 +1,228 @@
+namespace triage
+
+priv const HELP: str = r#"blood-triage — static inspection of model packages and binaries
+
+  blood-triage [scan] [OPTIONS] FILE|DIR ...
+  blood-triage model [OPTIONS] URL|FILE|DIR ...
+  blood-triage diff-model [OPTIONS] OLD NEW
+  blood-triage diff-model [OPTIONS] --base REV --head REV HUB_URL
+  blood-triage diff [--range] [OPTIONS] OLD NEW
+  blood-triage range [OPTIONS] URL [URL ...]
+
+Use model for Hugging Face, hf.co, Ollama, direct files or a local directory.
+It checks GGUF, Safetensors, ONNX, PyTorch/Pickle, TorchScript, Keras, NumPy,
+PEFT adapters, loader code, model cards and prompts.
+Public models need no key. For model the optional bearer is sent only to
+https://huggingface.co/. After -- model inputs are local.
+
+Compare directories or links with diff-model, including HUB_URL@REV.
+It reports changes in the inspected data. Use --fail-on warning to gate
+on new review signals. File limits apply independently to each side.
+
+  --bom                            Model Security BOM as JSON for one model input
+  --format text|json|ndjson|sarif   Output format (default text)
+  --json, --ndjson, --sarif         Shortcuts for --format
+  -v, --verbose                    Include sections and imports in text
+  --x86                            Inspect up to 1 MiB of x86-64 code per image
+  --codesign                       Also run Apple codesign on local Mach-O files
+  --full                           Hash local model payloads as well as headers
+  --range                          Allow HTTP(S) model operands in diff
+  --bearer-env VAR                 Read optional HTTPS bearer token from VAR
+  --bearer-hf-only                 Limit bearer auth to https://huggingface.co/
+  --merkle                         Add SHA-256 Merkle root over 1 MiB chunks
+  --max-header-mib N               Model header cap (default 32, maximum 128)
+  --max-file-mib N                 Local binary cap (default 256, maximum 1024)
+  --max-model-kib N                Body budget per remote model (64..98304 KiB)
+  --max-model-files N              Per model repository or folder (default 16, maximum 128)
+  --fail-on info|warning|error     Minimum finding level for exit 1 (default error, diff-model info)
+  --                               Treat all remaining arguments as paths
+  -h, --help                       Show this help
+  --version                        Print version
+
+Exit 0 completed, 1 findings over threshold or diff changed, 2 incomplete scan or usage.
+Scans never run the input. HTTP requires model, diff-model, range or diff --range.
+"#
+
+priv struct Usage { priv message: str }
+
+priv fn argument(args: Vec<str>, mut i: u64) -> str fails { Usage } {
+    if i == args.len() { fail Usage { message: "Expected a value after ${args[i - 1]}" } }
+    i += 1
+    args[i - 1].clone()
+}
+
+priv fn mib_limit(raw: str, max: u64) -> u64 fails { Usage } {
+    let n = std.num.parse_u64(raw) ?? 0
+    if n < 1 || n > max { fail Usage { message: "Expected a limit between 1 and $max MiB" } }
+    n * MIB
+}
+
+priv fn options(args: Vec<str>) -> Options fails { Usage } {
+    let o = Options {}
+    let i: u64 = 0
+    if !args.is_empty() && (args[0] == "scan" || args[0] == "diff" || args[0] == "range" || args[0] == "model" || args[0] == "diff-model") {
+        o.action = args[0].clone()
+        i = 1
+    }
+    if o.action == "diff-model" { o.fail_level = 1 }
+    let base = ""
+    let head = ""
+    while i < args.len() {
+        let a = args[i].clone()
+        i += 1
+        if o.paths.len() >= o.literal_from { o.paths.push(move a); continue }
+        match a {
+            "--" => o.literal_from = o.paths.len(),
+            "--version" => o.action = "version",
+            "-h" | "--help" => o.action = "help",
+            "-v" | "--verbose" => o.verbose = true,
+            "--bom" => o.bom = true,
+            "--json" => o.output = "json",
+            "--ndjson" => o.output = "ndjson",
+            "--sarif" => o.output = "sarif",
+            "--format" => {
+                o.output = argument(args, mut i)?
+                if o.output != "json" && o.output != "ndjson" && o.output != "text" && o.output != "sarif" {
+                    fail Usage { message: "Use --format text, json, ndjson or sarif" }
+                }
+            },
+            "--base" | "--head" => {
+                let rev = argument(args, mut i)?
+                if o.action != "diff-model" || !safe_component(rev) ||
+                    (a == "--base" && !base.is_empty()) || (a == "--head" && !head.is_empty()) {
+                    fail Usage { message: "Expected one --base and one --head revision for diff-model" }
+                }
+                if a == "--base" { base = move rev } else { head = move rev }
+            },
+            "--codesign" => o.codesign = true,
+            "--full" => o.full = true,
+            "--range" => o.remote_diff = true,
+            "--bearer-env" => {
+                if i == args.len() || o.bearer_env.is_some() {
+                    fail Usage { message: "http.auth_config: expected one bearer environment variable name" }
+                }
+                o.bearer_env = .Some(argument(args, mut i)?)
+            },
+            "--bearer-hf-only" => o.bearer_hf_only = true,
+            "--merkle" => o.merkle = true,
+            "--x86" => o.x86 = true,
+            "--max-header-mib" => o.header_limit = mib_limit(argument(args, mut i)?, 128)?,
+            "--max-file-mib" => o.file_limit = mib_limit(argument(args, mut i)?, 1024)?,
+            "--max-model-kib" => {
+                let n = std.num.parse_u64(argument(args, mut i)?) ?? 0
+                if (o.action != "model" && o.action != "diff-model") || n < 64 || n > BUNDLE_LIMIT / 1024 {
+                    fail Usage { message: "--max-model-kib requires model or diff-model and a value from 64 to 98304" }
+                }
+                o.model_budget = n * 1024
+            },
+            "--max-model-files" => {
+                let n = std.num.parse_u64(argument(args, mut i)?) ?? 0
+                if (o.action != "model" && o.action != "diff-model") || n < 1 || n > 128 {
+                    fail Usage { message: "--max-model-files requires model or diff-model and a value from 1 to 128" }
+                }
+                o.model_files = n
+            },
+            "--fail-on" => {
+                o.fail_level = match argument(args, mut i)? {
+                    "info" => 1,
+                    "warning" => 2,
+                    "error" => 3,
+                    _ => fail Usage { message: "Use --fail-on info, warning or error" },
+                }
+            },
+            _ => {
+                if a.starts_with("-") { fail Usage { message: "Unknown option" } }
+                o.paths.push(a.clone())
+            },
+        }
+    }
+    if o.action == "help" || o.action == "version" { return o }
+    if o.paths.is_empty() { fail Usage { message: "Expected one or more files or directories" } }
+    if o.bom && (o.action != "model" || o.paths.len() != 1 || (o.output != "text" && o.output != "json")) {
+        fail Usage { message: "Use model --bom with one input. The output is JSON" }
+    }
+    if o.action == "range" && (o.full || o.merkle || o.codesign || o.x86) {
+        fail Usage { message: "range accepts model URLs and bounded metadata checks only" }
+    }
+    if o.action == "diff" && o.paths.len() != 2 {
+        fail Usage { message: "diff requires OLD and NEW files" }
+    }
+    if o.remote_diff && (o.action != "diff" || o.full || o.merkle || o.codesign || o.x86) {
+        fail Usage { message: "--range is for model diff only and cannot be combined with whole-file or binary checks" }
+    }
+    if o.bearer_hf_only && o.bearer_env.is_none() {
+        fail Usage { message: "--bearer-hf-only requires --bearer-env" }
+    }
+    if o.action == "diff-model" {
+        if o.output != "json" && o.output != "text" {
+            fail Usage { message: "diff-model supports text and JSON" }
+        }
+        if !base.is_empty() || !head.is_empty() {
+            let bad = Usage { message: "Use --base REV --head REV with one unversioned Hugging Face repository URL" }
+            if base.is_empty() || head.is_empty() || o.paths.len() != 1 || o.literal_from == 0 { fail bad }
+            let url = model_link(o.paths[0])
+            if !starts_ascii(url, HUB) || url.contains("@") || url.contains("?") || url.contains("#") ||
+                url.contains("/tree/") || hub_weight_link(url) || (try repository(url)).is_err() { fail bad }
+            let root = if url.ends_with("/") { url[0..url.len() - 1].clone() } else { url.clone() }
+            o.paths = ["$root/tree/$base", "$root/tree/$head"]
+            o.literal_from = std.u64.MAX
+        }
+        if o.paths.len() != 2 { fail Usage { message: "diff-model requires OLD and NEW model inputs" } }
+        if o.full || o.merkle { fail Usage { message: "For whole-file comparisons use diff --full on local files" } }
+    }
+    if o.action == "model" || o.action == "diff-model" {
+        if o.x86 || o.codesign {
+            fail Usage { message: "Use scan for --x86 or --codesign on a native binary" }
+        }
+        for idx in 0..std.num.min(o.paths.len(), o.literal_from) {
+            if url_like(o.paths[idx]) && (o.full || o.merkle) {
+                fail Usage { message: "Remote models only support bounded inspection" }
+            }
+        }
+    } else if o.action != "range" && !o.remote_diff {
+        if o.bearer_env.is_some() { fail Usage { message: "--bearer-env requires model, diff-model, range or diff --range" } }
+        for idx in 0..std.num.min(o.paths.len(), o.literal_from) {
+            if url_like(o.paths[idx]) {
+                fail Usage { message: "URL inputs require model, diff-model, range or diff --range" }
+            }
+        }
+    }
+    o
+}
+
+priv fn run(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Env }
+    fails { Usage, std.sys.IoError } {
+    let opts = options(args)?
+    if opts.action == "help" { std.sys.Stdio.write_out(HELP)?; return 0 }
+    if opts.action == "version" { std.sys.Stdio.write_out("blood-triage $VERSION\n")?; return 0 }
+    if opts.bom { return run_bom(opts)? }
+    if opts.action == "diff" { return run_diff(opts)? }
+    if opts.action == "diff-model" { return run_model_diff(opts)? }
+    let out = begin_output(opts)?
+    if opts.action == "range" {
+        for url in opts.paths { emit(mut out, remote_report(url, opts), opts)? }
+    } else if opts.action == "model" {
+        for i in 0..opts.paths.len() { scan_model(mut out, opts.paths[i], opts, i >= opts.literal_from)? }
+    } else {
+        let scratch = std.bytes.Bytes.new()
+        for path in opts.paths { walk(mut out, mut scratch, path, 0, opts)? }
+    }
+    end_output(out, opts)?
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        try {
+            run(std.os.args())?
+        } catch {
+            Usage { message } => {
+                std.sys.Stdio.eprintln("blood-triage: $message\nTry 'blood-triage --help' for usage.")
+                2
+            },
+            std.sys.IoError { kind, .. } => {
+                std.sys.Stdio.eprintln("blood-triage: output failed ($kind)")
+                2
+            },
+        }
+    }
+}

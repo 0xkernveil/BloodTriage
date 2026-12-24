@@ -1,0 +1,333 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Blood Triage · Benchmarks</title>
+<style>
+:root{
+ --bg:#f4f6f5;--paper:#fff;--ink:#172b30;--muted:#506769;--line:#dce4e1;--track:#edf2f0;
+ --accent:#006d59;--tint:#e2f4ea;--other:#879eab;--fast:#af5529;--tint2:#faede0;--blue:#486da8;
+ --mono:ui-monospace,SFMono-Regular,Consolas,monospace
+}
+@media(prefers-color-scheme:dark){
+ :root{--bg:#11191d;--paper:#192429;--ink:#f2f6f5;--muted:#abbec2;--line:#324247;--track:#26363b;
+ --accent:#66e4bc;--tint:#143a32;--other:#8ca9ba;--fast:#ffb077;--tint2:#433025;--blue:#95b9fd}
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.53 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;font-variant-numeric:tabular-nums;-webkit-font-smoothing:antialiased}
+main{width:min(1120px,94%);margin:0 auto;padding:24px 0 42px}
+h1,h2,h3,p{margin:0}h1,h2,h3{text-wrap:balance}
+h1{font-size:clamp(34px,5.2vw,66px);letter-spacing:-.055em;font-weight:680;line-height:1.04}
+h1 span,.accent{color:var(--accent)}
+h2{font-size:clamp(20px,2.4vw,27px);line-height:1.18;letter-spacing:-.035em;font-weight:650}
+h3{font-size:18px;line-height:1.3;letter-spacing:-.02em}
+button,select{font:inherit;cursor:pointer;background:var(--paper);color:inherit;border:1px solid var(--line);border-radius:8px;min-height:36px;font-weight:550;padding:7px 12px;font-size:13px;max-width:100%}
+button[aria-pressed=true]{color:var(--accent);border-color:var(--accent);background:var(--tint)}
+button:hover,select:hover{border-color:var(--accent)}
+:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
+.small,small,footer,figcaption{font-size:13px;color:var(--muted);line-height:1.55}
+.mono,.num{font-family:var(--mono);letter-spacing:-.045em;font-size:.95em}
+.top,.row,.keys,.intro,.chartMeta,.metric,.tabs,.barinfo{display:flex;align-items:center;gap:12px}
+.top,.space,.intro,.chartMeta,.metric,.barinfo{justify-content:space-between}
+.top{border-bottom:1px solid var(--line);padding-bottom:18px;flex-wrap:wrap}
+.brand{font-family:var(--mono);font-weight:650;font-size:16px;letter-spacing:-.04em}
+.logo{color:var(--accent);width:29px;height:29px}
+.intro{margin:36px 0;align-items:flex-end;gap:25px}
+.eyebrow{font:600 11px/1.4 var(--mono);letter-spacing:.08em;text-transform:uppercase;color:var(--muted);margin-bottom:13px}
+.lead{max-width:730px;margin-top:16px;font-size:17px;line-height:1.5;color:var(--muted)}
+.score{border-left:1px solid var(--line);padding:4px 8px 4px 30px;flex:none}
+.score strong{display:block;font-weight:650;font-size:32px;line-height:1.18;letter-spacing:-.04em}
+.box{padding:clamp(16px,2.45vw,30px);background:var(--paper);border:1px solid var(--line);border-radius:18px;margin-top:16px;min-width:0}
+.tabs,.keys{gap:7px;flex-wrap:wrap}
+.tabs{margin:18px 0 10px}
+.row.wrap{flex-wrap:wrap}
+#scenario{width:320px;max-width:100%;font-size:14px}
+#meta{margin:0 0 20px}
+#chart{margin:8px 0}
+.chartMeta{font-size:12px;color:var(--muted);gap:10px;flex-wrap:wrap}
+.check{display:flex;align-items:center;gap:6px;cursor:pointer}
+input{accent-color:var(--accent);width:15px;height:15px;margin:0}
+.chartrow{display:grid;grid-template-columns:182px minmax(60px,1fr) 108px 148px;align-items:center;column-gap:16px;min-height:46px;font-size:14px}
+.chartrow .who{letter-spacing:-.015em}
+.target .who,.target .value{color:var(--accent);font-weight:670}
+.value{text-align:right;font-size:15px;white-space:nowrap;letter-spacing:-.025em}
+.pill{display:inline-block;font-size:12px;padding:4px 9px;border-radius:7px;white-space:nowrap;justify-self:end;text-align:center;background:var(--track);color:var(--muted)}
+.pill.blood{color:var(--accent);background:var(--tint)}
+.pill.peer{color:var(--fast);background:var(--tint2)}
+.track{position:relative;background:var(--track);height:18px;border-radius:4px}
+.bar{position:absolute;height:100%;background:var(--other);border-radius:4px;left:0;min-width:1px}
+.target .bar{background:var(--accent)}
+.range{position:absolute;top:8px;background:var(--ink);height:2px;box-shadow:0 0 0 1px var(--paper)}
+.range::before,.range::after{content:"";position:absolute;top:-3px;height:8px;border-left:1px solid var(--ink);box-shadow:0 0 0 .5px var(--paper)}
+.range::after{right:0}
+#explain{margin-top:16px;padding-top:16px;border-top:1px solid var(--line);line-height:1.55}
+#note{margin-top:5px}
+details{margin-top:13px}
+summary{cursor:pointer;color:var(--accent);font-weight:600;font-size:14px;list-style-position:inside}
+.scroll{overflow:auto;max-width:100%;margin-top:14px}
+table{width:100%;font-size:13px;white-space:nowrap;border-collapse:collapse;text-align:right}
+th{font-weight:500;color:var(--muted)}td,th{padding:9px 10px;border-bottom:1px solid var(--line)}
+td:first-child,th:first-child{text-align:left;padding-left:0}th:last-child,td:last-child{padding-right:0}
+tr:last-child td{border-bottom:0}
+tr.current td{color:var(--accent);font-weight:600}
+.pair{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+.pair article{display:flex;flex-direction:column;align-items:flex-start}
+.cardtext{margin:12px 0 14px;color:var(--muted)}
+.metric{align-items:flex-end;width:100%;border-top:1px solid var(--line);padding-top:10px;margin-top:auto}
+.metric b{font-size:24px;line-height:1.25;color:var(--accent);font-weight:650;letter-spacing:-.04em}
+.metric small{display:block}
+#memory{display:grid;grid-template-columns:1.05fr 1fr;gap:30px;align-items:center;margin-top:15px}
+figure{margin:0;min-width:0}
+#memoryPlot{width:100%;display:block}
+#memoryCaption{margin-top:8px}
+.stack p{margin:10px 0;font-size:14px;color:var(--muted)}
+.keys{margin:10px 0 0;gap:14px;font-size:12px}
+.dot{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:5px}
+.method{display:grid;grid-template-columns:1fr 1fr;gap:16px 30px;margin-top:18px}
+.method p{color:var(--muted);font-size:14px}
+.method b{color:var(--ink)}
+footer{margin-top:22px}
+[hidden]{display:none!important}
+@media(max-width:850px){
+ main{width:94%}.chartrow{grid-template-columns:161px minmax(45px,1fr) 90px 138px;column-gap:9px;font-size:13px}
+ .score{display:none}.intro{margin:25px 0}.lead{font-size:16px}
+ #memory{grid-template-columns:1fr}.stack{display:flex;flex-direction:column;gap:4px}.stack p{margin:5px 0}
+ #memoryPlot{max-width:540px}
+ .value{font-size:14px}.pair{gap:12px}
+}
+@media(max-width:640px){
+ main{width:93%;padding:16px 0 30px}.top{gap:7px;padding-bottom:13px}.top .small{font-size:11.5px}
+ h1{max-width:380px}.intro{margin:22px 0}.lead{font-size:15px;margin-top:12px}
+ .box{border-radius:14px;margin-top:12px;padding:16px}
+ #scenario{width:100%;height:41px;font-size:14px}
+ .tabs{gap:6px;margin:12px 0}.tabs button{padding:5px 9px;font-size:12px;min-height:34px}
+ #meta{font-size:12px;margin-bottom:12px}.chartMeta{font-size:12px;gap:6px}
+ .chartrow{grid-template-columns:minmax(0,1fr) auto;grid-template-areas:"label value" "track track" "pill pill";row-gap:5px;column-gap:4px;margin:14px 0}
+ .who{grid-area:label}.value{grid-area:value}.track{grid-area:track;height:13px}.range{top:5.5px}
+ .pill{grid-area:pill;justify-self:start;padding:1px 5px;font-size:11px}
+ .pair,.method{grid-template-columns:1fr;gap:0}.method{gap:15px}.cardtext,#explain{font-size:14px}
+ .score{display:none}.small,small,figcaption{font-size:12px}#memory{gap:10px}
+ #memoryMode{width:100%}.metric b{font-size:21px}
+}
+@media print{body{background:white;color:black}.box{break-inside:avoid}.tabs,.check{display:none}.range,.bar,.pill,svg{print-color-adjust:exact}main{width:100%}}
+</style>
+</head>
+<body>
+<main>
+<header class="top">
+ <div class="row brand"><svg class="logo" viewBox="0 0 32 32" fill="none" aria-hidden="true"><rect width="32" height="32" rx="8" fill="currentColor"/><path d="M7 22V15M13 22V8M19 22V12M25 22V18" stroke="var(--paper)" stroke-width="3" stroke-linecap="round"/></svg><span id="brand"></span></div>
+ <div id="host" class="small"></div>
+</header>
+<section class="intro">
+ <div>
+  <div class="eyebrow" id="stamp"></div>
+  <h1 id="headline"></h1>
+  <p class="lead" id="lead"></p>
+ </div>
+ <div class="score"><strong id="rate"></strong><small>files per second<br>on the mixed batch</small></div>
+</section>
+<section class="box" id="compare">
+ <div class="row space wrap"><h2>Elapsed time</h2><select id="scenario" aria-label="Select a scenario"></select></div>
+ <div class="tabs" id="quick"></div>
+ <p class="small" id="meta"></p>
+ <div class="chartMeta">
+  <span>Median in ms · whiskers show p10–p90 · lower is better</span>
+  <label class="check" id="nativeLabel"><input id="native" type="checkbox">Native CLIs only</label>
+ </div>
+ <div id="chart" aria-live="polite"></div>
+ <p id="explain"></p><p class="small" id="note"></p>
+ <details id="numbers"><summary>Time by series, spread and memory</summary>
+  <div class="scroll"><table id="detailTable"></table></div>
+  <p class="small" id="detailNote"></p>
+ </details>
+</section>
+<div class="pair">
+ <article class="box">
+  <h3>Python startup cost</h3>
+  <p class="cardtext" id="workerCopy"></p>
+  <div class="metric" id="workerNumbers"></div>
+ </article>
+ <article class="box">
+  <h3>Local files and HTTP</h3>
+  <p class="cardtext" id="httpCopy"></p>
+  <div class="metric" id="httpNumbers"></div>
+ </article>
+</div>
+<section class="box">
+ <div class="row space wrap"><h2>Memory across repeated reads</h2>
+  <select id="memoryMode" aria-label="Select a memory test">
+   <option value="peak">Peak RSS · mixed batch</option>
+   <option value="pe/python314.dll">Live RSS · python314.dll</option>
+   <option value="releases/elf-14.1.1">Live RSS · ripgrep ELF</option>
+   <option value="releases/mach-14.1.1">Live RSS · ripgrep Mach-O</option>
+   <option value="mach/ksh">Live RSS · macOS ksh</option>
+  </select>
+ </div>
+ <div id="memory">
+  <figure>
+   <svg id="memoryPlot" viewBox="0 0 490 230" role="img" aria-label="Resident memory by pass count"></svg>
+   <div class="keys" id="legend"></div>
+   <figcaption id="memoryCaption"></figcaption>
+  </figure>
+  <div class="stack">
+   <h3 id="memoryHeadline"></h3><p id="memoryCopy"></p>
+   <p id="liveCopy"></p>
+   <div class="scroll"><table id="memoryTable"></table></div>
+  </div>
+ </div>
+</section>
+<section class="box">
+ <h2>Reading the results</h2>
+ <div class="method">
+  <p id="checkCopy"></p>
+  <p><b>Scope.</b> Small adapters for LIEF, Rust object and ggml report shared fields. Blood also checks structure and issues warnings. GGUF tools vary in JSON detail. Separate results for capa and ModelAudit reflect their different checks.</p>
+  <p><b>Conditions.</b> Sequential runs with a warm file cache and a warm-up before each series. CLI time covers process startup, reading, parsing, serialization and exit. Output goes to /dev/null. Rows marked ¹ reopen files with Python libraries already loaded.</p>
+  <p><b>Stability.</b> Method order varies by round across two series. Ratios divide the other tool’s median time by Blood’s. Results are inconclusive if the 95% paired bootstrap interval includes 1 or the two series disagree on direction.</p>
+  <p><b>Models.</b> Checks cover tensor counts and types, metadata and template hashes. Header mode leaves weights unverified. A separate case measures full hashing. No input file was executed.</p>
+  <p><b>Network and memory.</b> Local HTTP/1.1 uses a stable ETag without TLS or an external CDN. Latency applies per response. Transfer totals count body bytes only. Peak RSS covers the measured process. Results do not describe cold disks, other machines or detection quality.</p>
+ </div>
+</section>
+<footer id="foot"></footer>
+</main>
+<script>
+const data=/*DATA*/;
+const get=id=>document.getElementById(id);
+const fmt=(n,d=2)=>Number(n).toLocaleString("en-US",{minimumFractionDigits:d,maximumFractionDigits:d});
+const int=n=>fmt(n,0), mib=n=>fmt(n/1048576,1)+" MiB", labels=Object.assign({},...Object.values(data.groups));
+const records=id=>data.cases[id].methods;
+const time=(id,m="bt",d=2)=>fmt(records(id)[m].median_ms,d);
+const ratio=(id,m)=>fmt(records(id)[m].ratio)+"×";
+const put=(id,t)=>get(id).textContent=t;
+const mixed=data.cases.mixed, base=mixed.methods.bt;
+const nativeTools=new Set(["bt","object","lief-cc","ggml","go","llvm","openssl","bt-text"]);
+const quick={"mixed":data.files,"mixed-10":"10 passes","qwen":"GGUF","stories-paced":"HTTP · Stories","qwen-paced":"HTTP · Qwen","diff-pe":"Diff","zip":"ZIP"};
+const groups=Object.entries(data.groups);
+for(const [group,list] of groups){
+ const opt=document.createElement("optgroup");opt.label=group;
+ for(const [id,title] of Object.entries(list))opt.appendChild(new Option(title,id));
+ get("scenario").appendChild(opt);
+}
+for(const [id,title] of Object.entries(quick)){
+ const b=document.createElement("button");b.type="button";b.dataset.id=id;b.textContent=title;
+ b.onclick=()=>{get("scenario").value=id;changeCase()};
+ get("quick").appendChild(b);
+}
+put("brand",data.version);
+put("host",data.host+" · "+data.date.split("-").reverse().join("."));
+put("stamp",int(data.count)+" timing samples  /  "+Object.keys(data.cases).length+" scenarios");
+get("headline").innerHTML=`${data.files} in <span>${time("mixed","bt",1)} ms</span>`;
+const cpp=mixed.methods["lief-cc"], rust=mixed.methods.object;
+const vsCpp=cpp.direction==="blood"?`Blood was ${fmt(cpp.ratio)}× faster than the C++ LIEF adapter`:
+ cpp.direction==="peer"?`the C++ LIEF adapter was ${fmt(1/cpp.ratio)}× faster than Blood`:"the difference between Blood and the C++ LIEF adapter was inconclusive";
+const gap=rust.direction==="uncertain"?"":`, ${fmt(Math.abs(base.median_ms-rust.median_ms),1)} ms ${rust.direction==="peer"?"faster":"slower"} than Blood`;
+put("lead",`On the mixed ELF, PE and Mach-O batch, ${vsCpp}. The Rust object adapter took ${time("mixed","object",1)} ms${gap}.`);
+put("rate",int(base.files_s));
+put("workerCopy",`Python with LIEF took ${time("mixed","lief-py",1)} ms for the mixed batch, or ${time("mixed","lief-warm",1)} ms in a warm process. Starting Python and importing LIEF alone took ${time("start","py-import",1)} ms.`);
+const net=records("qwen-paced");
+put("httpCopy",`Local Qwen inspection took ${time("qwen")} ms in Blood and ${time("qwen","go")} ms in Go. Over HTTP (+30 ms, 20 MiB/s), Blood fetched ${mib(net.bt.http_bytes)} in ${net.bt.http_requests} requests and Go fetched ${mib(net.go.http_bytes)} in ${net.go.http_requests} requests.`);
+const growth=Object.values(data.live).map(v=>v.bt.at(-1)/v.bt[0]);
+put("liveCopy",growth.slice(0,3).every(g=>g>2) && Math.abs(1-growth[3])<.1?
+ "RSS rose on large PE, ELF and Mach-O files and stayed nearly flat on the smaller ksh file. These measurements do not identify the cause.":
+ "Select a file to compare live process RSS. These measurements alone cannot explain differences.");
+function metrics(id,a,b,c,d){
+ get(id).innerHTML=`<div><b>${a}</b><small>${b}</small></div><div><b>${c}</b><small>${d}</small></div>`;
+}
+metrics("workerNumbers",ratio("mixed","lief-py"),"Python / Blood with startup",ratio("mixed","lief-warm"),"warm Python");
+metrics("httpNumbers",time("qwen-paced","bt",1)+" ms","Blood over HTTP",time("qwen-paced","go",1)+" ms","Go over HTTP");
+const ch=mixed.check;
+get("checkCopy").innerHTML=`<b>Before timing.</b> Each file passed size and SHA-256 checks. Validation covered ${int(ch.images)} images, ${int(ch.sections)} sections with entropy, ${int(ch.imports)} imports and ${int(ch.libraries)} library references. The suite also included six ripgrep builds and three GGUF files.`;
+put("foot",`${data.version}  ·  ${data.blood}  ·  LIEF ${data.libraries.lief}  ·  object 0.39.1  ·  ggml ${data.ggml}  ·  gguf-parser 0.32.0  ·  gguf ${data.libraries.gguf}  ·  Python ${data.python}`);
+function explanation(id,c){
+ const m=c.methods,v=c.check;
+ if(id==="mixed")return `${data.counts.elf} ELF, ${data.counts.pe} PE and ${data.counts.mach} Mach-O files. Shared fields matched for every file. Blood emitted ${int(v.output_bytes.bt)} bytes of NDJSON and each adapter emitted ${int(v.output_bytes.object)} bytes.`;
+ if(id==="mixed-10")return "Ten passes over the same files in one process spread Python startup costs across the batch. Results may differ on more diverse inputs.";
+ if(id==="releases")return "Two ripgrep releases across three platforms. These six files have about the same total size as the mixed batch, allowing a comparison across different average file sizes.";
+ if(id==="hash")return `Blood read ${int(v.bytes_read)} bytes for a full SHA-256 digest that matched OpenSSL. Blood also checks model structure. Header inspection in the main series took ${time("qwen")} ms.`;
+ if(id==="start")return "Startup times for blood-triage --version, Python alone and Python importing LIEF. None of these commands open samples.";
+ if(id==="gguf-start")return "Blood runs with --version and Python imports the gguf-dump entry point. Neither opens the model.";
+ if(id==="other-pe")return "Same python.exe input. LLVM lists headers, sections and imports. capa applies behavior rules. The workloads differ, so no ratio is shown.";
+ if(c.domain==="context")return `ModelAudit reported ${v.checks} checks and ${int(v.reported_bytes)} processed bytes. Blood inspected the GGUF header. The tools perform different tasks.`;
+ if(c.domain==="range"){
+  const a=m.bt,b=m.go;
+  const traffic=`Blood fetched ${mib(a.http_bytes)} in ${a.http_requests} requests. Go fetched ${mib(b.http_bytes)} in ${b.http_requests} requests including HEAD. `;
+  return traffic+(id.endsWith("paced")?"The server added 30 ms per response and capped transfer at 20 MiB/s.":id.endsWith("delay")?"The server added 30 ms per response with no bandwidth cap.":"Local HTTP without added latency or bandwidth limits.");
+ }
+ if(c.domain==="model"){
+  const desc=`Blood read ${mib(v.bytes_read)} of ${mib(c.bytes)} and counted ${int(v.tensor_count)} tensors. Weights were not verified. `;
+  return desc+(id.endsWith("worker")?"The same gguf-dump ran standalone and inside a warm Python process. Validation confirmed byte-for-byte JSON parity.":"Blood gives a compact summary. Go and gguf-dump also list individual tensor descriptors.");
+ }
+ if(c.domain==="diff")return `All ${v.matched_changes} changes in shared fields matched. Blood reported ${v.blood_changes} changes in total. `+(id==="diff-pe"?"It also reports entry point or virtual section size changes.":"It also reports hashes of metadata, tensor tables and headers.");
+ if(c.domain==="archive")return `The archive contains the same ${v.files-1} files. All were checked without skips. Both methods hash the container and each member with SHA-256.`;
+ if(c.domain==="single")return `One file, ${int(c.bytes)} bytes. Startup can take longer than parsing for small jobs. Warm Python timings exclude startup and imports.`;
+ if(id.startsWith("scale-"))return `Passes over the full batch in one run: ${id.split("-")[1]}. All file hashes matched in compact text mode. This mode has no comparison ratio.`;
+ return `Checked ${c.files} files and ${v.images} images. Validation covered SHA-256, sizes, sections, entropy, imports and libraries.`;
+}
+function badge(id,m){
+ if(id==="bt")return ["","Baseline"];
+ if(!m.direction)return ["","Reference"];
+ if(m.direction==="uncertain")return ["","Inconclusive"];
+ if(m.direction==="blood")return ["blood","Blood faster "+fmt(m.ratio)+"×"];
+ return ["peer","Peer faster "+fmt(1/m.ratio)+"×"];
+}
+function draw(){
+ const id=get("scenario").value, c=data.cases[id];
+ const all=Object.entries(c.methods).sort((a,b)=>a[1].median_ms-b[1].median_ms);
+ const native=all.filter(([t])=>nativeTools.has(t));
+ const filter=native.length>=2 && native.length<all.length;
+ get("nativeLabel").hidden=!filter;
+ const items=filter && get("native").checked?native:all;
+ for(const b of get("quick").children)b.setAttribute("aria-pressed",String(id===b.dataset.id));
+ const volume=c.bytes?mib(c.bytes)+" · ":"";
+ put("meta",volume+int(c.methods.bt.n)+" samples per method · two series · "+(c.domain==="range"?"size covers the full model":"warm file cache"));
+ const scale=Math.max(...items.map(([t,m])=>m.p90_ms))*1.015;
+ get("chart").innerHTML=items.map(([t,m])=>{
+   const [cls,label]=badge(t,m);
+   const desc=`${data.names[t]} · ${fmt(m.median_ms)} ms · p10–p90 from ${fmt(m.p10_ms)} to ${fmt(m.p90_ms)} ms`;
+   return `<div class="chartrow ${t==="bt"?"target":""}" title="${desc}"><span class="who">${data.names[t]}</span><div class="track" role="img" aria-label="${desc}"><div class="bar" style="width:${m.median_ms/scale*100}%"></div><i class="range" style="left:${m.p10_ms/scale*100}%;width:${(m.p90_ms-m.p10_ms)/scale*100}%"></i></div><span class="value">${fmt(m.median_ms)} ms</span><span class="pill ${cls}">${label}</span></div>`;
+ }).join("");
+ put("explain",explanation(id,c));
+ const warm=items.some(([t])=>t.endsWith("-warm"));
+ put("note",warm?"¹ Warm Python process, excluding startup and imports. Other methods include full CLI startup.":"");
+ if(get("native").checked && c.methods["gguf-dump"])put("note","Python gguf-dump took "+time(id,"gguf-dump")+" ms. Clear “Native CLIs only” to include it in the chart.");
+ const showRatio=items.some(([t,m])=>m.ratio!==undefined);
+ get("detailTable").innerHTML=`<thead><tr><th>Method</th>${c.series.map(seed=>`<th>Series ${seed}</th>`).join("")}<th>p10–p90, ms</th><th>Peak RSS, MiB</th>${showRatio?"<th>Time / Blood · 95%</th>":""}</tr></thead><tbody>`+
+   items.map(([t,m])=>`<tr class="${t==="bt"?"current":""}"><td>${data.names[t]}</td>${m.series_ms.map(x=>`<td>${fmt(x)}</td>`).join("")}<td>${fmt(m.p10_ms)}–${fmt(m.p90_ms)}</td><td>${m.median_rss_mib==null?"—":fmt(m.median_rss_mib,1)}</td>${showRatio?`<td>${m.interval?fmt(m.ratio,3)+"× · "+m.interval.map(x=>fmt(x,3)).join("–"):"—"}</td>`:""}</tr>`).join("")+"</tbody>";
+ put("detailNote","Series times are in milliseconds. Memory is the median of per-run peaks. "+(showRatio?"The interval for the median ratio uses 5,000 resamples. A ratio above 1 favors Blood.":"Ratios are omitted for different workloads."));
+}
+function changeCase(){get("native").checked=["stories","qwen"].includes(get("scenario").value);draw()}
+get("scenario").onchange=changeCase;
+get("native").onchange=draw;
+function memory(){
+ const mode=get("memoryMode").value, peak=mode==="peak";
+ const xs=peak?[1,2,5,10,20]:[1,5,10,20];
+ const tools=["bt","object","lief-cc"], colors=["var(--accent)","var(--blue)","var(--fast)"];
+ const series=tools.map(t=>peak?xs.map(n=>records("scale-"+n)[t].median_rss_mib):data.live[mode][t]);
+ const top=Math.max(...series.flat()),step=Math.max(5,Math.ceil(top/20)*5);
+ const x=i=>44+(xs[i]-1)*427/19, y=v=>195-168*v/(step*4);
+ let svg="";
+ for(let i=0;i<5;i++){
+  const v=i*step;
+  svg+=`<path d="M44 ${y(v)} H471" stroke="var(--line)"/><text x="34" y="${y(v)+4}" text-anchor="end">${v}</text>`;
+ }
+ for(let i=0;i<xs.length;i++)svg+=`<text x="${x(i)}" y="218" text-anchor="middle">${xs[i]}</text>`;
+ svg+=`<text x="8" y="12">MiB</text>`;
+ series.forEach((vals,k)=>{
+    svg+=`<polyline points="${vals.map((v,i)=>x(i)+","+y(v)).join(" ")}" fill="none" stroke="${colors[k]}" stroke-width="${k===0?3:2.1}"/>`;
+    vals.forEach((v,i)=>{svg+=`<circle cx="${x(i)}" cy="${y(v)}" r="4.3" fill="${colors[k]}" stroke="var(--paper)" stroke-width="1.5"><title>${data.names[tools[k]]} · ${xs[i]}× · ${fmt(v)} MiB</title></circle>`});
+ });
+ get("memoryPlot").innerHTML=`<g fill="var(--muted)" font-size="13">${svg}</g>`;
+ get("legend").innerHTML=tools.map((t,i)=>`<span><i class="dot" style="background:${colors[i]}"></i>${data.names[t]}</span>`).join("");
+ put("memoryCaption",peak?"Horizontal axis shows full batch passes per run. Each point covers eight runs per method.":"Horizontal axis shows file reads per process. Each point is the median of three RSS samples.");
+ put("memoryHeadline",`Blood · from ${fmt(series[0][0],1)} to ${fmt(series[0].at(-1),1)} MiB`);
+ put("memoryCopy",peak?`After 20 passes (${int(mixed.files*20)} file visits), compact text mode reached ${fmt(records("scale-20")["bt-text"].median_rss_mib,1)} MiB peak RSS.`:"Measured with ps while each process was running. Each CLI received the same small ELF files after the target files to keep it alive for sampling.");
+ get("memoryTable").innerHTML=`<thead><tr><th>Passes</th>${xs.map(k=>`<th>${k}×</th>`).join("")}</tr></thead><tbody>`+
+   series.map((vs,i)=>`<tr class="${i===0?"current":""}"><td>${["Blood","Rust","LIEF C++"][i]}</td>${vs.map(v=>`<td>${fmt(v,1)}</td>`).join("")}</tr>`).join("")+"</tbody>";
+}
+get("memoryMode").onchange=memory;
+draw();
+memory();
+</script>
+</body>
+</html>

@@ -1,0 +1,39 @@
+namespace triage
+
+test "magic is independent of extension and short reads are safe" {
+    assert identify(b"") == .Unknown
+    assert identify(b"MZ") == .Pe
+    assert identify(b"GGUF") == .Gguf
+    assert identify(b"\x7fELF") == .Elf
+    assert identify(b"\xcf\xfa\xed\xfe") == .Mach
+    assert identify(b"\xca\xfe\xba\xbe") == .Universal
+    assert identify(b"\xca\xfe\xba\xbe\x00\x00\x00\x3d\x00\x18\x0a") == .Unknown
+    assert !fits(b"abc", 1, std.u64.MAX)
+    assert !fits(b"", std.u64.MAX, 1)
+    assert fits(b"abc", 3, 0)
+}
+
+test "entropy is in bits per byte" {
+    assert entropy(b"") == 0.0
+    assert entropy(b"xx") == 0.0
+    assert entropy(b"abba") == 1.0
+    assert entropy(b"abbaa") == 0.971
+    assert entropy(b"abbaaa") == 0.918
+    assert entropy(b"abbaaaa") == 0.863
+    let b = std.bytes.Bytes.new()
+    for i in 0..256 { b.push_byte(i.to_u8()) }
+    assert entropy(b.view_of()) == 8.0
+}
+
+test "digests and reports distinguish a partial read from a whole file" {
+    let r = Report { path: "test" }
+    assert r.sha256.is_none()
+    r.hash_bytes(b"abc", true)
+    assert (r.sha256 ?? "") == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    assert (r.merkle_sha256 ?? "") == digest(b"\x00abc")
+    r.note("test", "warning", "hello")
+    assert r.exit_code(3) == 0 && r.exit_code(2) == 1
+    r.invalid("test.bad", "invalid")
+    assert r.exit_code(3) == 1
+    assert std.json.encode(r).contains("test.bad")
+}
