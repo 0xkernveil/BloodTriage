@@ -226,6 +226,32 @@ class ModelFormats(unittest.TestCase):
             bad[bad.index(b"config.json") + 12] ^= 0x40
             self.assertIn("zip.invalid", ids(self.inspect("compressed.keras", bad, 1)))
 
+    def test_small_remote_array_fits_minimum_budget(self):
+        raw = npy()
+        with endpoint(prefix=raw, payload_size=0) as srv:
+            doc = json.loads(cli("model", "--bom", "--max-model-kib", "64", srv.url + "/x.npy").stdout)
+            self.assertEqual(doc["coverage"]["bytes_read"], len(raw))
+            self.assertEqual(doc["coverage"]["full_file_hashes"], 1)
+
+    def test_small_remote_checkpoints_fit_minimum_budget(self):
+        for name, raw in [("model.pt", archive([("data.pkl", b"N.")])),
+                          ("model.bin", archive([("data.pkl", b"N.")])),
+                          ("model.keras", archive([("config.json", keras())])),
+                          ("arrays.npz", archive([("a.npy", npy())]))]:
+            with self.subTest(name=name), endpoint(prefix=raw, payload_size=0) as srv:
+                doc = json.loads(cli("model", "--bom", "--max-model-kib", "64", srv.url + "/" + name).stdout)
+                self.assertEqual(doc["coverage"]["full_file_hashes"], 1)
+                self.assertEqual(doc["coverage"]["transfer"]["body_bytes"], len(raw))
+
+    def test_clipped_remote_array_header_is_incomplete(self):
+        header = repr({"descr": "<f4", "fortran_order": False, "shape": (1,)}) + " " * 70000
+        raw = npy(version=2, header=header)
+        with endpoint(prefix=raw, payload_size=0) as srv:
+            doc = json.loads(cli("model", "--bom", "--max-model-kib", "64", srv.url + "/x.npy", expected=2).stdout)
+            self.assertEqual(ids(doc["files"][0]), {"limit.bundle_bytes"})
+            self.assertEqual(doc["coverage"]["bytes_read"], 65536)
+            self.assertFalse(doc["coverage"]["complete_for_selection"])
+
     def test_remote_sparse_index_and_validator(self):
         for name, components, signal in [
             ("demo.keras", [("config.json", keras({"class_name": "Lambda"}))], "keras.lambda"),

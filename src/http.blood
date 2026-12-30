@@ -384,6 +384,13 @@ priv fn read_remote(mut r: Report, url: str, opts: Options) needs { std.sys.Proc
     let prefix = std.bytes.Bytes.new()
     request_range(mut src, mut r, 0, PREFIX_START, mut prefix)?
     r.scope = "header"
+    // Preserve complete byte coverage even on early format errors.
+    defer {
+        if prefix.len() == r.size {
+            r.scope = "full"
+            r.sha256 = .Some(digest(prefix.view_of()))
+        }
+    }
     if lfs_pointer(prefix.view_of()) { return r.error("model.lfs_pointer", "Only a Git LFS pointer was available") }
     if html_response(prefix.view_of()) { return r.error("model.html", "Received an HTML page instead of model data") }
     // Exclude the authority as well as the already stripped query and fragment.
@@ -429,10 +436,6 @@ priv fn read_remote(mut r: Report, url: str, opts: Options) needs { std.sys.Proc
             sample_trailer(mut r, trailer.view_of())
         }
         r.scope = "header+trailer"
-    }
-    if prefix.len() == r.size {
-        r.scope = "full"
-        r.sha256 = .Some(digest(prefix.view_of()))
     }
 }
 

@@ -23,6 +23,20 @@ class ShardTests(unittest.TestCase):
         raw = model() + bytes(32)
         self.weight = (raw, len(raw))
 
+    def test_reserved_weight_survives_quant_selection(self):
+        files = {"config.json": b"{}", "a-Q4.gguf": self.weight, "z.gguf": self.weight}
+        with mock_registry(pages(files)):
+            doc = json.loads(cli("model", "--bom", "--max-model-files", "1", URL, expected=2).stdout)
+        self.assertEqual([f["name"] for f in doc["files"]], ["z.gguf"])
+        self.assertEqual(doc["coverage"]["skipped"], 1)
+        self.assertEqual(doc["coverage"]["outside_selection"], 1)
+
+    def test_invalid_member_takes_precedence_over_shard_warning(self):
+        with mock_registry(pages({"x-00001-of-00002.gguf": self.weight, "config.json": b"{"})):
+            doc = json.loads(cli("model", "--bom", URL, expected=1).stdout)
+        self.assertEqual(ids(doc), {"gguf.missing_shard"})
+        self.assertEqual(doc["status"], "invalid")
+
     def test_complete_and_missing_shard_including_direct_selection(self):
         files = {f"x-{i:05}-of-00004.gguf": self.weight for i in [3, 1, 4, 2]}
         with mock_registry(pages(files)) as server:

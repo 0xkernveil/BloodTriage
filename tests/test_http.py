@@ -128,6 +128,14 @@ class HTTPTests(unittest.TestCase):
         self.assertNotIn(b"do-not-log", run.stdout + run.stderr)
         return json.loads(run.stdout)["reports"][0]
 
+    def test_complete_read_records_digest_even_if_gguf_magic_is_invalid(self):
+        raw = b"wrong format"
+        with endpoint(prefix=raw, payload_size=0) as srv:
+            result = self.inspect(srv, expected=1, path="/bad.gguf")
+        self.assertIn("gguf.magic", ids(result))
+        self.assertEqual(result["scope"], "full")
+        self.assertEqual(result["sha256"], hashlib.sha256(raw).hexdigest())
+
     def test_sparse_8gib_with_trailer_and_redirect(self):
         with endpoint(tail=b"MZ demo only") as srv:
             result = self.inspect(srv, path="/redirect")

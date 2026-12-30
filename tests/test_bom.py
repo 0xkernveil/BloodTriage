@@ -84,6 +84,15 @@ class BomTests(unittest.TestCase):
         self.assertNotIn(b"\x1b", out)
         self.assertIn((label + ".sha256").encode(), out)
 
+    def test_bundled_scripts_and_python_calls_are_code_signals(self):
+        (self.root / "model.gguf").write_bytes(model() + bytes(32))
+        (self.root / "setup.sh").write_bytes(b"# setup")
+        (self.root / "example.py").write_bytes(b"def example(text): return eval(text)")
+        doc = bom(self.root)
+        self.assertEqual({(s["path"], s["id"]) for s in doc["external_code"]},
+                         {("setup.sh", "model.script"), ("example.py", "model.python"),
+                          ("example.py", "model.python_exec")})
+
     def test_direct_and_failure_cases(self):
         path = self.root / "x.safetensors"
         path.write_bytes(wire({}))

@@ -151,7 +151,7 @@ priv fn lock_policy(mut gate: Report, lock: ModelLock, file: ModelFile) {
     let pickle = file.format == "Keras" || file.format == "TorchScript" || file.format.starts_with("PyTorch") ||
         file.format == "Pickle candidate"
     for f in file.findings {
-        if code_signal(f.id) || f.id.starts_with("peft.") || f.id == "model.script" || f.id == "model.python_exec" { custom = true }
+        if code_signal(f.id) || f.id.starts_with("peft.") { custom = true }
         if f.id == "numpy.object_dtype" || f.id.starts_with("pickle.") ||
             f.id == "model.python_weights" || f.id == "model.python_load" { pickle = true }
     }

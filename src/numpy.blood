@@ -192,10 +192,14 @@ priv fn npy_header(raw: [u8], size: u64) -> Dtype fails { NpyError } {
 }
 
 priv fn inspect_npy(mut r: Report, raw: [u8], size: u64) {
-    if raw.len() >= 12 && std.bytes.starts_with(raw, b"\x93NUMPY") && (raw[6] == 2 || raw[6] == 3) {
-        let required = std.bytes.load_u32_le(raw, 8).to_u64() + 12
+    if raw.len() >= 12 && std.bytes.starts_with(raw, b"\x93NUMPY") && raw[6] >= 1 && raw[6] <= 3 && raw[7] == 0 {
+        let required = if raw[6] == 1 { std.bytes.load_u16_le(raw, 8).to_u64() + 10 }
+            else { std.bytes.load_u32_le(raw, 8).to_u64() + 12 }
         if required > NPY_LIMIT && required <= size {
             return r.error("limit.numpy", "NumPy header exceeds 256 KiB")
+        }
+        if required > raw.len() && required <= size {
+            return r.error("limit.bundle_bytes", "NumPy header exceeds the remaining byte budget")
         }
     }
     let dtype = npy_header(raw, size) catch {

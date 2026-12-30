@@ -46,7 +46,14 @@ priv fn remote_asset(mut r: Report, file: Candidate, files: std.Set<str>, opts: 
         let src = remote_source(file.url, opts)?
         let buf = std.bytes.Bytes.new()
         let indexed = indexed_format(file)
-        request_range(mut src, mut r, 0, if indexed { ZIP_TAIL } else { asset_prefix(file.kind) }, mut buf)?
+        let target = if indexed { ZIP_TAIL } else { asset_prefix(file.kind) }
+        let n = std.num.min(opts.model_budget, target)
+        request_range(mut src, mut r, 0, n, mut buf)?
+        // A small file may fit even when the usual probe would not. Only
+        // NPY can establish a complete header from a shorter partial probe.
+        if n < target && buf.len() < r.size && (file.kind != .Npy || n < 12) {
+            return r.error("limit.bundle_bytes", "Insufficient byte budget for the model prefix")
+        }
         if indexed && r.size > buf.len() && identify(buf.view_of()) == .Zip {
             remote_zip(mut r, mut src, buf.view_of(), file.kind)?
         } else {
@@ -199,13 +206,17 @@ priv fn candidate_rank(item: Candidate) -> u64 {
     asset_rank(item.kind)
 }
 
-priv fn order_candidates(mut items: Vec<Candidate>, cap: u64) {
-    for i in 0..items.len() { items[i].rank = candidate_rank(items[i]) }
+priv fn order_candidates(mut items: Vec<Candidate>) {
+    for item in mut items { item.rank = candidate_rank(item) }
     items.sort_by { a, b =>
         let x = a.rank
         let y = b.rank
         if x < y { Ordering.Less } else if x > y { Ordering.Greater } else { std.text.cmp(a.name, b.name) }
     }
+}
+
+// Select variants first so a discarded quantization cannot take this slot.
+priv fn reserve_weight(mut items: Vec<Candidate>, cap: u64) {
     if items.len() <= cap || cap == 0 { return }
     for i in 0..items.len() {
         if weight_asset(items[i].kind) {
@@ -219,8 +230,9 @@ priv fn inspect_bundle(mut out: Output, mut r: Report, mut inv: Inventory, opts:
     needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
     exclude_ir_data(mut inv)
     check_shards(mut r, inv.listing)
-    order_candidates(mut inv.items, opts.model_files)
+    order_candidates(mut inv.items)
     if remote && r.format == "Hugging Face" { select_gguf(mut inv, opts.model_files) }
+    reserve_weight(mut inv.items, opts.model_files)
     if opts.compare_inventory { out.listing = std.mem.replace(mut inv.listing, []) }
     let stats = Bundle {
         revision: inv.revision.clone(), listed: inv.listed, candidates: inv.items.len(),
@@ -280,7 +292,7 @@ priv fn inspect_bundle(mut out: Output, mut r: Report, mut inv: Inventory, opts:
         r.error("model.no_weights", "No supported weights in this selection. Only companion files could be checked")
     }
     if stats.failed > 0 { r.status = "error" }
-    else if r.status == "ok" && stats.invalid > 0 { r.status = "invalid" }
+    else if r.status != "error" && stats.invalid > 0 { r.status = "invalid" }
     else if r.status == "ok" && stats.review > 0 { r.status = "review" }
     r.bundle = .Some(move stats)
     emit(mut out, r, opts)?

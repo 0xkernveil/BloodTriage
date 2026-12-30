@@ -286,11 +286,11 @@ priv fn remote_graph(mut r: Report, file: Candidate, files: std.Set<str>, opts: 
     needs { std.sys.Process, std.sys.Fs, std.sys.Env } fails { RemoteError } {
     let src = remote_source(file.url, opts)?
     let buf = std.bytes.Bytes.new()
-    request_range(mut src, mut r, 0, GRAPH_WINDOW, mut buf)?
+    let limit = std.num.min(opts.model_budget, std.num.min(opts.header_limit, TEXT_LIMIT))
+    request_range(mut src, mut r, 0, std.num.min(limit, GRAPH_WINDOW), mut buf)?
     let walk = graph_start(r.size, file.name)
     defer graph_result(mut r, walk, !files.is_empty())
     let start: u64 = 0
-    let limit = std.num.min(opts.header_limit, TEXT_LIMIT)
     while !consume_graph(mut r, mut walk, start, buf.view_of(), files) {
         if r.range_requests >= GRAPH_RANGES || r.bytes_read >= limit {
             return r.error("limit.onnx", "ONNX metadata needs more than the remote byte or request budget. Try a local scan")

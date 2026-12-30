@@ -158,7 +158,7 @@ test "GGUF selection keeps companions and distinct first shards before later mem
     for name in ["a-00002-of-00002.gguf", "z.gguf", "a-00001-of-00002.gguf", "README.md", "model.py", "config.json"] {
         inv.items.push(Candidate { kind: asset_kind(name), name: name.clone(), url: "" })
     }
-    order_candidates(mut inv.items, 5)
+    order_candidates(mut inv.items)
     select_gguf(mut inv, 5)
     assert inv.items.len() == 5 && inv.items[2].kind == .Card && inv.items[4].name == "z.gguf"
     assert inv.outside[0].name == "a-00002-of-00002.gguf"

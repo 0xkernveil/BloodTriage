@@ -154,6 +154,13 @@ class GraphTests(unittest.TestCase):
                 self.assertIn(finding, ids(report))
                 self.assertNotIn("onnx.graph", ids(report))
 
+    def test_small_graph_fits_minimum_remote_budget(self):
+        raw = model(message(1, message(4, "Identity")))
+        with endpoint(prefix=raw, payload_size=0) as srv:
+            result = self.scan(srv.url + "/model.onnx", "--max-model-kib", "64", expected=0)
+            self.assertEqual(result["sha256"], hashlib.sha256(raw).hexdigest())
+            self.assertEqual(srv.calls, [(0, len(raw) - 1, None)])
+
     def test_limits_and_local_full_digest(self):
         data = model(message(5, message(9, bytes(4 * 2**20))) + message(1, message(4, "Identity")))
         report = self.inspect(data)
