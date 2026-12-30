@@ -22,6 +22,14 @@ priv fn keras_records(mut r: Report, node: std.json.Cursor) fails { std.json.Bad
             r.once("keras.lambda", "warning", "Serialized Lambda layer or function. Review its origin before loading")
         }
         let builtin = keras_builtin(module)
+        if r.format == "HDF5" && module.is_empty() {
+            match name {
+                "Functional" | "Sequential" | "Model" | "InputLayer" | "Dense" | "Lambda" | "Dropout" |
+                "Flatten" | "Activation" | "Conv2D" | "BatchNormalization" | "ReLU" | "MaxPooling2D" |
+                "GlorotUniform" | "Zeros" | "Ones" | "DTypePolicy" => (),
+                _ => r.once("keras.custom_object", "warning", "Unrecognized legacy Keras class without module provenance"),
+            }
+        }
         if !module.is_empty() && !builtin && !(module == "builtins" && name == "function") {
             r.once("keras.external_module", "warning", "Serialized object references a nonstandard module. No import was attempted")
         }

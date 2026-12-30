@@ -1,0 +1,80 @@
+namespace triage
+
+@derive(Copy, Eq)
+priv enum SavedPart { Model, Meta, Graph, Node, Library, Function, Asset, Skip }
+
+priv fn saved_child(parent: SavedPart, id: u64) -> SavedPart {
+    match parent {
+        .Model => if id == 2 { .Meta } else { .Skip },
+        .Meta => if id == 2 { .Graph } else if id == 6 { .Asset } else { .Skip },
+        .Graph => if id == 1 { .Node } else if id == 2 { .Library } else { .Skip },
+        .Library => if id == 1 { .Function } else { .Skip },
+        .Function => if id == 3 { .Node } else { .Skip },
+        _ => .Skip,
+    }
+}
+
+priv fn saved_op(mut r: Report, op: str) {
+    match op {
+        "PyFunc" | "PyFuncStateless" | "EagerPyFunc" | "ReadFile" | "WriteFile" | "MatchingFiles" |
+        "LoadLibrary" | "Save" | "SaveV2" | "Restore" | "RestoreV2" | "Print" | "PrintV2" =>
+            r.once("savedmodel.risky_op", "warning", "Graph or function contains a callback or file or output operation"),
+        "Const" | "Identity" | "Placeholder" | "NoOp" | "MatMul" | "Add" | "AddV2" | "Mul" | "Sub" |
+        "Relu" | "Softmax" | "VarHandleOp" | "ReadVariableOp" | "AssignVariableOp" | "Reshape" |
+        "StatefulPartitionedCall" | "PartitionedCall" | "BiasAdd" | "Conv2D" | "MaxPool" => (),
+        _ => r.once("savedmodel.custom_op", "warning", "Unrecognized operation. Check custom kernels and function registrations"),
+    }
+}
+
+// The schema only descends six edges. Unknown fields are skipped by wire
+// length, including tensor payloads. FunctionDef nodes use field 3.
+priv fn saved_message(mut r: Report, b: [u8], part: SavedPart, dir: str, files: std.Set<str>, mut remaining: u64)
+    fails { GraphError } {
+    let bad = GraphError { message: "Invalid SavedModel message" }
+    let at: u64 = 0
+    let seen = false
+    while at < b.len() {
+        if remaining == 0 { fail bad }
+        remaining -= 1
+        let f = wire_field(b[at..b.len()], b.len() - at)?
+        at += f.head
+        let value = b[at..at + f.len]
+        at += f.len
+        let child = saved_child(part, f.id)
+        if child != .Skip {
+            if f.wire != 2 { fail bad }
+            saved_message(mut r, value, child, dir, files, mut remaining)?
+            if child == .Meta || child == .Graph { seen = true }
+        } else if (part == .Node || part == .Asset) && f.id == 2 {
+            if seen || f.wire != 2 || f.len == 0 || f.len > 4096 { fail bad }
+            seen = true
+            let name = std.text.from_utf8_slice(value) ?? (fail bad)
+            if part == .Node { saved_op(mut r, name) }
+            else {
+                if !safe_relative(name) { r.invalid("savedmodel.asset_path", "Unsafe external asset reference") }
+                else if !files.contains_str("${dir}assets/$name") {
+                    r.once("savedmodel.asset_missing", "warning", "Referenced asset was not in the supplied inventory")
+                } else { r.once("savedmodel.asset", "info", "Graph references an inventoried asset") }
+            }
+        }
+    }
+    if !seen && (part == .Model || part == .Meta || part == .Node || part == .Asset) { fail bad }
+}
+
+priv fn inspect_saved(mut r: Report, raw: [u8], path: str, files: std.Set<str>) {
+    r.format = "TensorFlow SavedModel"
+    if raw.len() < r.size { return r.error("limit.savedmodel", "SavedModel graph exceeds the metadata limit") }
+    let dir = ""
+    if std.bytes.rfind_byte(path, '/') is .Some(pos) { dir = path[0..pos + 1].clone() }
+    let budget: u64 = 500000
+    saved_message(mut r, raw, .Model, dir, files, mut budget) catch {
+        GraphError { .. } => return r.invalid("savedmodel.structure", "Invalid or excessively complex SavedModel protobuf"),
+    }
+    r.fingerprint("savedmodel.graph", raw)
+}
+
+test "SavedModel traverses nodes without decoding tensor bytes" {
+    let r = Report { path: "saved_model.pb" }
+    inspect_saved(mut r, b"\x12\x0c\x12\x0a\x0a\x08\x12\x06PyFunc", r.path.clone(), std.Set.new())
+    assert r.status == "review"
+}

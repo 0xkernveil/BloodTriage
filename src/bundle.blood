@@ -62,7 +62,7 @@ priv fn remote_asset(mut r: Report, file: Candidate, files: std.Set<str>, opts: 
             if indexed && file.kind == .Pickle && r.size > buf.len() {
                 request_range(mut src, mut r, buf.len(), std.num.min(r.size, TEXT_LIMIT) - buf.len(), mut buf)?
             }
-            inspect_prefix_asset(mut r, buf.view_of(), file.kind)
+            inspect_prefix_asset(mut r, buf.view_of(), file, files)
         }
     } else {
         if file.size > TEXT_LIMIT { return r.error("limit.sidecar", "Text layer exceeds $TEXT_LIMIT bytes") }
@@ -113,7 +113,7 @@ priv fn local_asset(mut r: Report, file: Candidate, files: std.Set<str>, opts: O
                     read_into(fd, count, std.num.min(r.size, TEXT_LIMIT) - count, mut buf)?
                     r.bytes_read = buf.len()
                 }
-                inspect_prefix_asset(mut r, buf.view_of(), file.kind)
+                inspect_prefix_asset(mut r, buf.view_of(), file, files)
             }
             if r.scope == "full" && opts.merkle { r.hash_bytes(buf.view_of(), true) }
             else if r.scope != "full" && (opts.full || opts.merkle) && (r.status == "ok" || r.status == "review") {
@@ -178,16 +178,13 @@ priv fn local_catalog(mut inv: Inventory, base: str, dir: str, depth: u64, mut v
     }
 }
 
-// OpenVINO IR stores tensor bytes in a .bin paired with its own .xml file.
-// Count those files outside the selected formats, not as malformed pickles.
-priv fn exclude_ir_data(mut inv: Inventory) {
-    let files = inv.files
-    inv.items.retain { file =>
-        if file.kind != .Pickle || !file.name.ends_with(".bin") { return true }
-        let name = std.path.file_name(file.name) ?? ""
-        if !name.starts_with("openvino_model") { return true }
-        let stem = file.name[0..file.name.len() - 4].clone()
-        !files.contains_str("${stem}.xml")
+// Treat a binary as IR data only when its matching topology is listed.
+priv fn pair_ir(mut inv: Inventory) {
+    for file in mut inv.items {
+        if file.kind == .Pickle && file.name.ends_with(".bin") {
+            let stem = file.name[0..file.name.len() - 4].clone()
+            if inv.files.contains_str("${stem}.xml") { file.kind = .IrData }
+        }
     }
 }
 
@@ -196,8 +193,8 @@ priv fn exclude_ir_data(mut inv: Inventory) {
 priv fn asset_rank(kind: Asset) -> u64 {
     match kind {
         .Config | .Template | .System | .Messages | .Index | .Modelfile => 0,
-        .Pickle | .Keras | .Npy | .Npz | .Native | .Script | .Python => 1,
-        .Parameters | .Card => 2,
+        .IrData | .SavedModel | .Hdf5 | .Pickle | .Keras | .Npy | .Npz | .Native | .Script | .Python => 1,
+        .Ir | .TensorData | .Parameters | .Card => 2,
         .Weights => 3,
         .Graph => 4,
         .Unknown => 6,
@@ -232,7 +229,7 @@ priv fn reserve_weight(mut items: Vec<Candidate>, cap: u64) {
 priv fn inspect_bundle(mut out: Output, mut r: Report, mut inv: Inventory, opts: Options, remote: bool)
     needs { std.sys.Fs, std.sys.Process, std.sys.Env,
         std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Dns, std.sys.Random, std.sys.TlsRoots, tls.Tls, std.sys.Stdio } fails { std.sys.IoError } {
-    exclude_ir_data(mut inv)
+    pair_ir(mut inv)
     check_shards(mut r, inv.listing)
     order_candidates(mut inv.items)
     if remote && r.format == "Hugging Face" { select_gguf(mut inv, opts.model_files) }
@@ -244,7 +241,14 @@ priv fn inspect_bundle(mut out: Output, mut r: Report, mut inv: Inventory, opts:
         bytes_read: r.bytes_read
     }
     let weight_count: u64 = 0
-    for file in inv.items {
+    let weights: Vec<(str, u64)> = []
+    for file in mut inv.items {
+        if file.kind == .Ir {
+            let stem = file.name[0..file.name.len() - 4].clone()
+            for pair in weights {
+                if pair.0 == "${stem}.bin" { file.pair_size = .Some(pair.1) }
+            }
+        }
         if weight_asset(file.kind) { weight_count += 1 }
         if stats.checked + stats.failed >= opts.model_files {
             remember_file(mut stats.unchecked, file.name, "limit", file.url)
@@ -267,6 +271,9 @@ priv fn inspect_bundle(mut out: Output, mut r: Report, mut inv: Inventory, opts:
             asset_report(file, inv.files, bounded, true)
         } else {
             asset_report(file, inv.files, opts, false)
+        }
+        if file.kind == .IrData && (item.status == "ok" || item.status == "review") {
+            weights.push((file.name.clone(), item.size))
         }
         add_transfer(mut r.transfer, item.transfer)
         stats.bytes_read += item.bytes_read

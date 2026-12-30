@@ -4,10 +4,11 @@ namespace triage
 // template, index, script or pickle can initiate a request or open another file.
 priv const TEXT_LIMIT: u64 = 2097152
 @derive(Copy, Eq)
-priv enum Asset { Weights, Graph, Config, Template, System, Messages, Parameters, Index, Python, Script, Pickle, Native, Card, Modelfile, Keras, Npy, Npz, Unknown }
+priv enum Asset { Weights, Graph, Config, Template, System, Messages, Parameters, Index, Python, Script, Pickle, Native, Card, Modelfile, Keras, Npy, Npz, SavedModel, Hdf5, Ir, IrData, TensorData, Unknown }
 
 priv fn weight_asset(kind: Asset) -> bool {
-    kind == .Weights || kind == .Graph || kind == .Pickle || kind == .Keras || kind == .Npy || kind == .Npz
+    kind == .Weights || kind == .Graph || kind == .Pickle || kind == .Keras || kind == .Npy || kind == .Npz ||
+        kind == .SavedModel || kind == .Hdf5 || kind == .Ir || kind == .IrData || kind == .TensorData
 }
 
 priv fn lfs_pointer(b: [u8]) -> bool {
@@ -27,6 +28,9 @@ priv fn html_response(raw: [u8]) -> bool {
 priv fn asset_kind(path: str) -> Asset {
     let name = std.text.ascii_lower_str(std.path.file_name(path) ?? "")
     if name.ends_with(".gguf") || name.ends_with(".safetensors") { return .Weights }
+    if name == "saved_model.pb" { return .SavedModel }
+    if name.ends_with(".h5") || name.ends_with(".hdf5") { return .Hdf5 }
+    if name.ends_with(".xml") { return .Ir }
     if name.ends_with(".keras") { return .Keras }
     if name.ends_with(".npy") { return .Npy }
     if name.ends_with(".npz") { return .Npz }
@@ -47,6 +51,8 @@ priv fn asset_kind(path: str) -> Asset {
     if name.ends_with(".pkl") || name.ends_with(".pickle") || name.ends_with(".pt") ||
         name.ends_with(".pth") || name.ends_with(".bin") || name.ends_with(".ckpt") { return .Pickle }
     if name.ends_with(".so") || name.ends_with(".dylib") || name.ends_with(".exe") || name.ends_with(".dll") { return .Native }
+    if path.starts_with("variables/") || path.contains("/variables/") ||
+        path.starts_with("assets/") || path.contains("/assets/") { return .TensorData }
     .Unknown
 }
 

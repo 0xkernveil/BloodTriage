@@ -1,0 +1,79 @@
+namespace triage
+
+priv fn hdf_address(b: [u8], at: u64, width: u64) -> u64 {
+    if width == 8 { std.bytes.load_u64_le(b, at) } else { std.bytes.load_u32_le(b, at).to_u64() }
+}
+
+// Superblocks follow the optional user block at zero or 512 * 2^n.
+// Check the address fields against the full file size, not the sample size.
+priv fn hdf_start(raw: [u8], size: u64) -> Option<u64> {
+    let pos: u64 = 0
+    while fits(raw, pos, 16) {
+        let b = raw[pos..raw.len()]
+        if std.bytes.starts_with(b, b"\x89HDF\r\n\x1a\n") {
+            let v = b[8]
+            if v > 3 { return .None }
+            let w = if v < 2 { b[13].to_u64() } else { b[9].to_u64() }
+            let len = if v < 2 { b[14] } else { b[10] }
+            if (w != 4 && w != 8) || (len != 4 && len != 8) { return .None }
+            let base = if v == 0 { 24u64 } else if v == 1 { 28u64 } else { 12u64 }
+            let end = if v < 2 { base + 6 * w + 24 } else { base + 4 * w + 4 }
+            if end > b.len() || hdf_address(b, base, w) != pos { return .None }
+            let eof = hdf_address(b, base + 2 * w, w)
+            let root = hdf_address(b, base + (if v < 2 { 5u64 } else { 3u64 }) * w, w)
+            if eof > size || eof < pos + end || root < end || root >= eof - pos { return .None }
+            return .Some(pos + end)
+        }
+        pos = if pos == 0 { 512 } else { pos * 2 }
+    }
+    .None
+}
+
+// Search bounded metadata for complete JSON objects. Variable-length Keras
+// attributes may store their value in a separate global heap. A match is a
+// candidate only, never proof of a link from an HDF5 object header.
+priv fn hdf_configs(mut r: Report, raw: [u8]) -> bool {
+    let at: u64 = 0
+    let found = false
+    let attempts: u64 = 0
+    while at < raw.len() && attempts < 128 {
+        let start = std.bytes.find_byte(raw, at, raw.len(), '{')
+        if start == raw.len() { break }
+        attempts += 1
+        at = start + 1
+        while at < raw.len() && std.bytes.is_space(raw[at]) { at += 1 }
+        if at == raw.len() || raw[at] != '"' { continue }
+        let depth: u64 = 1
+        let quoted = false
+        while at < raw.len() && depth > 0 {
+            let c = raw[at]
+            at += 1
+            if c == 0 { break }
+            if quoted && c == '\\' && at < raw.len() { at += 1; continue }
+            if c == '"' { quoted = !quoted }
+            if quoted { continue }
+            if c == '{' { depth += 1 }
+            if c == '}' { depth -= 1 }
+        }
+        if depth != 0 { continue }
+        let candidate = raw[start..at]
+        keras_config(mut r, candidate) catch { std.json.Bad { .. } => continue, ModelDataError { .. } => continue }
+        found = true
+    }
+    found
+}
+
+priv fn inspect_hdf(mut r: Report, raw: [u8]) {
+    r.format = "HDF5"
+    let start = hdf_start(raw, r.size) ?? (return r.invalid("hdf5.superblock", "Invalid or unsupported HDF5 superblock or file extent"))
+    if std.bytes.find(raw, start, raw.len(), "model_config") < raw.len() {
+        if !hdf_configs(mut r, raw[start..raw.len()]) {
+            return r.error("hdf5.config", "A model_config marker was found without a complete supported Keras configuration")
+        }
+    }
+    r.once("hdf5.metadata", "info", "Superblock and bounded metadata probe only. Object references and datasets were not resolved")
+}
+
+test "HDF5 magic alone cannot validate a superblock" {
+    assert hdf_start(b"\x89HDF\r\n\x1a\n", 8).is_none()
+}

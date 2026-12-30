@@ -78,12 +78,12 @@ class PackageTests(unittest.TestCase):
         self.put("a/chat_templates/default.jinja", "{% for m in messages %}{{ m.role }}{{ m.content }}{% endfor %}")
         self.put("a/data_config.json", [{"name": "train"}])
         self.put("a/openvino_model.bin", b"raw tensor data")
-        self.put("a/openvino_model.xml", "<net/>")
+        self.put("a/openvino_model.xml", '<net><layers><layer type="Const"><data offset="0" size="15"/></layer></layers></net>')
         self.put(".git/config.json", b"invalid")
         reports = self.inspect(self.root)
-        self.assertEqual([r["status"] for r in reports], ["ok"] * 5)
+        self.assertEqual([r["status"] for r in reports], ["ok"] * 7)
         bundle = reports[-1]["bundle"]
-        self.assertEqual((bundle["listed"], bundle["checked"], bundle["skipped"], bundle["failed"]), (7, 4, 0, 0))
+        self.assertEqual((bundle["listed"], bundle["checked"], bundle["skipped"], bundle["failed"]), (7, 6, 0, 0))
         self.assertEqual(bundle["bytes_read"], sum(r["bytes_read"] for r in reports))
         self.assertTrue(all(not r["findings"] for r in reports))
 

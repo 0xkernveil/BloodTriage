@@ -282,7 +282,8 @@ priv fn inspect_large_checkpoint(mut r: Report, raw: [u8]) {
     r.note("model.zip_prefix", "info", "Only the first ZIP record was inspected. Other members and the central directory were not checked")
 }
 
-priv fn inspect_prefix_asset(mut r: Report, raw: [u8], kind: Asset) {
+priv fn inspect_prefix_asset(mut r: Report, raw: [u8], file: Candidate, files: std.Set<str>) {
+    let kind = file.kind
     r.scope = if raw.len() == r.size { "full" } else { "prefix" }
     if r.scope == "full" { r.sha256 = .Some(digest(raw)) }
     else { r.fingerprint("prefix", raw) }
@@ -292,6 +293,18 @@ priv fn inspect_prefix_asset(mut r: Report, raw: [u8], kind: Asset) {
     if kind == .Native || native_image(magic) {
         r.format = if magic == .Unknown { "Native filename" } else { magic.label() }
         note_native(mut r)
+    } else if kind == .SavedModel {
+        inspect_saved(mut r, raw, file.name, files)
+    } else if kind == .Hdf5 {
+        inspect_hdf(mut r, raw)
+    } else if kind == .Ir {
+        inspect_ir(mut r, raw, file.pair_size)
+    } else if kind == .IrData || kind == .TensorData {
+        r.format = if kind == .IrData { "OpenVINO weights" } else { "SavedModel companion" }
+        if raw.is_empty() { return r.invalid("model.empty_companion", "Empty model companion") }
+        if magic == .Zip || raw[0] == 128 {
+            r.note("model.python_weights", "warning", "Possible serialized checkpoint in a data companion")
+        }
     } else if kind == .Npy {
         r.format = "NumPy NPY"
         inspect_npy(mut r, raw, r.size)

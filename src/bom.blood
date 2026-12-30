@@ -65,7 +65,7 @@ priv fn code_signal(id: str) -> bool {
         "model.custom_code" | "model.external_code" | "model.trust_requested" | "model.python_trust" |
         "model.python" | "model.python_exec" | "model.script" | "model.native" | "peft.external_library" | "onnx.custom_domain" |
         "keras.lambda" | "keras.external_module" | "keras.custom_object" | "keras.builtin_function" |
-        "torchscript.code" => true,
+        "savedmodel.risky_op" | "savedmodel.custom_op" | "openvino.custom_layer" | "torchscript.code" => true,
         _ => false,
     }
 }

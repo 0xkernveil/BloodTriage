@@ -23,6 +23,7 @@ priv struct Candidate {
     priv hash: str = ""
     priv size: u64 = 0
     priv rank: u64 = 0
+    priv pair_size: Option<u64> = .None
 }
 
 priv struct ListingEntry {
@@ -191,7 +192,8 @@ priv fn hub_inventory(repo: Repository, root: std.json.Cursor, compare_lock: boo
             // A direct weight link includes its companions but never expands
             // to every alternative quantization or shard in the repository.
             if weight_asset(kind) {
-                if name != repo.selected {
+                if name != repo.selected && kind != .TensorData &&
+                    !(repo.selected.ends_with(".xml") && name == "${repo.selected[0..repo.selected.len() - 4]}.bin") {
                     remember_file(mut inv.outside, name, "selection", url)
                     continue
                 }
