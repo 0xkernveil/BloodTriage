@@ -227,7 +227,7 @@ class McpTests(unittest.TestCase):
             self.assertIn("timed out", response["content"][0]["text"])
             self.assertEqual(c.request("ping")["result"], {})
 
-    def test_timeout_and_cancellation_reap_child(self):
+    def test_timeout_reaps_child(self):
         pid = self.work / "started"
         sleeper = self.stub(f"import os,time,pathlib\npathlib.Path({str(pid)!r}).write_text(str(os.getpid()))\n"
                             "time.sleep(10)\n")
@@ -235,15 +235,36 @@ class McpTests(unittest.TestCase):
             result = c.call("scan_local_path", {"path": "clean.gguf"})
             self.assertIn("timed out", result["content"][0]["text"])
             self.assertRaises(ProcessLookupError, os.kill, int(pid.read_text()), 0)
-            pid.unlink()
+
+    def test_cancellation_reaps_child(self):
+        self.check_cancellation(close_stdout=False)
+
+    def test_cancellation_after_scanner_closes_output(self):
+        self.check_cancellation(close_stdout=True)
+
+    def check_cancellation(self, close_stdout):
+        pid = self.work / "started"
+        sleeper = self.stub(f"""import os, pathlib, time
+pid = pathlib.Path({str(pid)!r})
+tmp = pid.with_suffix(".tmp")
+tmp.write_text(str(os.getpid()))
+if {close_stdout}:
+    os.close(1)
+tmp.rename(pid)
+time.sleep(10)
+""")
+        # Neither the scanner timeout nor a normal exit can satisfy the reap deadline.
+        with client("--root", self.root, "--timeout", "15", binary=sleeper) as c:
             c.send({"jsonrpc": "2.0", "id": "cancel", "method": "tools/call",
                     "params": {"name": "scan_local_path", "arguments": {"path": "clean.gguf"}}})
             deadline = time.monotonic() + 2
             while not pid.exists() and time.monotonic() < deadline:
                 time.sleep(.02)
             self.assertTrue(pid.exists())
-            c.send({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": "cancel"}})
             child = int(pid.read_text())
+            os.kill(child, 0)
+            c.send({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": "cancel"}})
+            deadline = time.monotonic() + 2
             while time.monotonic() < deadline:
                 try:
                     os.kill(child, 0)

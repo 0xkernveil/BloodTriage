@@ -69,6 +69,11 @@ priv fn field_sha(file: ModelFile, key: str) -> Option<str> {
     .None
 }
 
+priv fn prefix_bytes(file: ModelFile) -> Option<str> {
+    for f in file.fingerprints { if f.key == "prefix" { return .Some("${f.bytes}") } }
+    .None
+}
+
 priv fn prompt_file(format: str) -> bool {
     format == "Chat template" || format == "System prompt" || format == "Prompt messages" || format == "Modelfile"
 }
@@ -89,6 +94,11 @@ priv fn inventory_fields(mut d: RevisionDiff, file: ModelFile, added: bool) {
 
 priv fn compare_assets(mut d: RevisionDiff, a: ModelFile, b: ModelFile, before: Option<str>, after: Option<str>) {
     let name = a.name
+    // Sparse reads can include bytes outside the hashed prefix. Record coverage
+    // before counting the evidence that can support a file.changed row.
+    let old_prefix = prefix_bytes(a)
+    let new_prefix = prefix_bytes(b)
+    model_change(mut d, "coverage.prefix_bytes", name, old_prefix, new_prefix, true)
     let prior = d.changes.len() + d.omitted_changes
     let format = if b.format == "GGUF" { "gguf" } else { "safetensors" }
     model_change(mut d, "file.format", name, .Some(a.format.clone()), .Some(b.format.clone()), true)
@@ -106,12 +116,13 @@ priv fn compare_assets(mut d: RevisionDiff, a: ModelFile, b: ModelFile, before: 
     // A parse failure cannot establish that an old prompt or mapping vanished.
     if b.status != "invalid" {
         for f in a.fingerprints {
+            if f.key == "prefix" && old_prefix != new_prefix { continue }
             let hash = field_sha(b, f.key)
             model_change(mut d, "${f.key}.sha256", name, .Some(f.sha256.clone()), hash, review_field(f.key) && hash.is_some())
         }
     }
     for f in b.fingerprints {
-        if field_sha(a, f.key).is_none() {
+        if f.key != "prefix" && field_sha(a, f.key).is_none() {
             model_change(mut d, "${f.key}.sha256", name, .None, .Some(f.sha256.clone()), review_field(f.key))
         }
     }

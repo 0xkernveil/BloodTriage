@@ -131,6 +131,30 @@ class ModelDiffTests(unittest.TestCase):
         self.assertFalse(missing["comparable"])
         self.assertEqual(missing["after"]["findings"][0]["id"], "input.io")
 
+    def test_mixed_prefix_coverage_is_not_a_file_change(self):
+        from test_http import endpoint
+        from test_model_formats import npy
+        from test_onnx import graph_with_gap
+
+        payload = bytes(300000)
+        for name, raw in [("x.npy", npy("|u1", (len(payload),), payload)),
+                          ("x.onnx", graph_with_gap(len(payload), b"") + payload)]:
+            with self.subTest(name=name), endpoint(prefix=raw, payload_size=0) as srv:
+                local = self.old / name
+                local.write_bytes(raw)
+                remote = srv.url + "/" + name
+                for left, right, before, after in [(local, remote, "262144", "65536"),
+                                                   (remote, local, "65536", "262144")]:
+                    doc = diff(left, right, "--max-model-kib", "64", "--fail-on", "warning")
+                    self.assertTrue(doc["comparable"] and doc["changed"])
+                    self.assertEqual(doc["changes"], [{"kind": "coverage.prefix_bytes", "subject": name,
+                                                       "before": before, "after": after, "level": "warning"}])
+                self.assertEqual(srv.calls, [(0, 65535, None)] * 2)
+                # With equal coverage, a changed payload byte is still evidence.
+                self.assertFalse(diff(local, remote, expected=0)["changed"])
+                local.write_bytes(raw[:1024] + b"x" + raw[1025:])
+                self.assertEqual(kinds(diff(local, remote)), {"prefix.sha256", "file.changed"})
+
     def test_literal_names_order_and_usage(self):
         (self.new / "x\n\x1b.py").write_text("# private-marker")
         msg = cli("diff-model", self.old, self.new, expected=1).stdout
