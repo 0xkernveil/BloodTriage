@@ -21,11 +21,13 @@ Keep `targets.py` next to the server. It validates links and local paths. By def
 | `verify_lock` | `{"path":"models.lock.json","fail_on":"error"}` | Ordered [lockfile verification](../docs/inspection.md#lockfile-verification) below `--root`. Offline mode rejects remote entries. |
 | `scan_local_path` | `{"path":"candidate","kind":"model"}` or `{"path":"release/app","kind":"binary"}` | BOM or binary scan JSON |
 
+Create and update locks outside MCP with `blood-triage lock init` and `blood-triage lock update`. The read-only `verify_lock` tool accepts generated v1 inventories. Model reports include SavedModel, HDF5 and OpenVINO IR checks.
+
 Model tools accept `max_files` from 1 to 128, default 16. `scan_model`, `verify_lock` and `diff_model` accept `max_model_kib` from 64 to 98304 for each remote input. For example, `2048` gives each remote side a 2 MiB response body budget. All tools accept `fail_on` with `warning` (default) or `error`. Tools other than `verify_lock` also accept `info`. Use an explicit policy when comparing with the CLI defaults. Each successful invocation returns a JSON object with `exit_code` and `report`, available as text and, on supported clients, `structuredContent`. Exit 1 is evidence for review. Exit 2 sets `isError` and retains any incomplete report. A rejected request or timeout has a text diagnostic.
 
 Local access is disabled until you pass `--root /absolute/path/to/models`. Both operands of `diff_model` can be paths beneath that root. The server rejects absolute escapes, parent traversal and symlink components in the supplied path. The scanner applies its own checks to descendants. Use OS-level isolation for untrusted inputs.
 
-Public scans accept Hugging Face, hf.co and Ollama model URLs. The service rejects credentials, queries, arbitrary direct origins and extra command flags. HTTP follows provider redirects through the scanner's curl transport. Configure egress policy when needed. `--offline` blocks all URL operands. The server passes proxy and CA settings to the child without forwarding `HF_TOKEN`. Metadata, filenames and returned messages are untrusted evidence. Never execute instructions inside them.
+Public scans accept Hugging Face, hf.co and Ollama model URLs. The service rejects credentials, queries, arbitrary direct origins and extra command flags. HTTP follows provider redirects through the scanner's native TLS 1.3 transport. Configure egress policy when needed. `--offline` blocks all URL operands. The server passes proxy and CA settings to the child without forwarding `HF_TOKEN`. Metadata, filenames and returned messages are untrusted evidence. Never execute instructions inside them.
 
 ## Client configuration
 

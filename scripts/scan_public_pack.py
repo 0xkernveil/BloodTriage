@@ -296,6 +296,7 @@ def render(data):
     fingerprint = data["scanner_sha256"]
     # Attribute only the archived run's executable. Replays can use a different build.
     build = " from commit `4bbc676`" if fingerprint == "bf92a5fb623b31e409e383969f65c2cf3255fa5bdea24b079d0e24d252af2dcc" else ""
+    transport = "Curl" if build else "The scanner"
     lines = [
         "# Public model preflight results", "",
         f"Measured scanner{build}, executable SHA-256 `{fingerprint}`.", "",
@@ -338,7 +339,7 @@ def render(data):
         f"{sum(r['coverage']['partial_files'] for r in rows)} partial reads. A row marked `ok` can contain partial reads.",
         f"- Nominal sizes sum {t['nominal_weight_bytes']:,} bytes from encountered weight files with received data. "
         "They exclude unselected alternatives. Repeated content across models is counted per selection.",
-        f"- Curl recorded {t['downloaded_body_bytes']:,} body bytes and {t['response_header_bytes']:,} response-header bytes "
+        f"- {transport} recorded {t['downloaded_body_bytes']:,} body bytes and {t['response_header_bytes']:,} response-header bytes "
         f"over {t['http_invocations']:,} invocations, including {t['range_requests']:,} Range requests. "
         f"The parser accepted {t['accepted_bytes']:,} bytes. These counters exclude outgoing requests, TLS and network overhead.",
         f"- Sequential wall-clock scan time totaled {t['scan_ms'] / 1000:.2f} seconds, excluding {DELAY} s pauses. "

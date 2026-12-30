@@ -133,4 +133,3 @@ class GraphFormatTests(unittest.TestCase):
         with endpoint(prefix=saved(), payload_size=3*2**20) as srv:
             self.assertIn("limit.savedmodel", ids(self.scan(srv.url + "/saved_model.pb", 2)))
             self.assertEqual(srv.calls[0][:2], (0, 2**21-1))
-

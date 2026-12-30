@@ -11,7 +11,7 @@ inputs:
     required: false
     default: ''
   lockfile:
-    description: Workspace models.lock.json file, mutually exclusive with model
+    description: Reviewed v1 lockfile from lock init or lock update, mutually exclusive with model
     required: false
     default: ''
   fail-on:

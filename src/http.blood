@@ -150,7 +150,10 @@ priv fn native_get(mut r: Report, src: Remote, target: str, start: u64, count: u
     let path = std.sys.Env.var("CURL_CA_BUNDLE") ?? std.sys.Env.var("SSL_CERT_FILE") ?? ""
     provide { http.DnsLookup } {
         if !path.is_empty() {
-            let pem = std.sys.Fs.read(path) ?? (fail network_error())
+            let fd = std.sys.Fs.open(path, .ReadNonBlockNoFollow) ?? (fail network_error())
+            defer std.sys.Fs.close_quiet(move fd)
+            let buf = std.sys.Fs.read_regular_bounded_fd(fd, 16 * MIB) ?? (fail network_error())
+            let pem = buf.into_vec()
             provide { PemRoots(move pem), http.tls.Live } {
                 return exchange(mut r, src, target, start, count, ranged, budget)?
             }

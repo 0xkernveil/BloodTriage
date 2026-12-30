@@ -16,7 +16,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 from targets import input_text, local_path, model_url, scanner_env  # noqa: E402
 
-SERVER = {"name": "blood-triage", "version": "0.4.0"}
+SERVER = {"name": "blood-triage", "version": "0.5.0"}
 MODERN = "2026-07-28"
 LEGACY = ("2025-11-25", "2025-06-18", "2024-11-05")
 META = "io.modelcontextprotocol/"
@@ -111,7 +111,7 @@ def command(config, name, args):
 
 
 def terminate(proc):
-    # The scanner and its curl subprocess share this dedicated process group.
+    # Isolate the scanner so cancellation can terminate the entire operation.
     try:
         os.killpg(proc.pid, signal.SIGKILL)
     except ProcessLookupError:

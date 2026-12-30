@@ -87,3 +87,23 @@ class AuthorTests(unittest.TestCase):
             self.assertEqual((change["before"], change["after"]), ("a"*40, "b"*40))
             cli("verify-lock", self.path)
 
+    def test_ollama_manifest_update_and_failure(self):
+        manifest = "/v2/library/m/manifests/latest"
+        layer = "sha256:" + hashlib.sha256(self.data).hexdigest()
+        raw = json.dumps({"schemaVersion": 2, "layers": [{
+            "mediaType": "application/vnd.ollama.image.model", "size": len(self.data), "digest": layer
+        }]}).encode()
+        key = f"/v2/library/m/blobs/{layer}"
+        pages = {manifest: raw, key: (self.data, len(self.data))}
+        with mock_registry(pages):
+            cli("lock", "init", self.path, "https://ollama.com/library/m")
+            cli("verify-lock", self.path)
+            pages[manifest] += b" "
+            self.assertIn(b"lock.drift", cli("verify-lock", self.path, expected=1).stdout)
+            updated = cli("lock", "update", self.path).stdout
+            self.assertIn(hashlib.sha256(raw + b" ").hexdigest().encode(), updated)
+            cli("verify-lock", self.path)
+            before = self.path.read_bytes()
+            pages[key] = 404
+            cli("lock", "update", self.path, expected=2)
+            self.assertEqual(self.path.read_bytes(), before)

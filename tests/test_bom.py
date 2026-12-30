@@ -17,7 +17,7 @@ def bom(path, *args, expected=0):
     assert b"secret-marker" not in run.stdout + run.stderr
     doc = json.loads(run.stdout)
     assert doc["schema"] == "blood-triage/bom/v1"
-    assert doc["scanner_version"] == "0.4.0"
+    assert doc["scanner_version"] == "0.5.0"
     counts = Counter(f["level"] for source in [doc, *doc["files"]] for f in source["findings"])
     assert all(doc["summary"][level] == counts[level] for level in ("info", "warning", "error"))
     return doc

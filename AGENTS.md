@@ -5,7 +5,7 @@
 Read [README.md](README.md), [docs/inspection.md](docs/inspection.md) and [docs/verification.md](docs/verification.md). The scanner is a Blood package with entry point `triage.main`. `scripts/bootstrap.sh` checks the pinned compiler digest. `package.lock` records dependency revisions and content hashes.
 
 - `src/main.blood` owns the CLI. `src/report.blood` defines findings, scopes and exit policy.
-- `src/catalog.blood` and `src/bundle.blood` inventory and select model assets. `src/http.blood` owns the curl transport. Keep all protocol and size checks inside the scanner.
+- `src/catalog.blood` and `src/bundle.blood` inventory and select model assets. `src/http.blood` and `src/transport.blood` own the native HTTP and TLS transport. Keep all protocol and size checks inside the scanner.
 - `src/snapshot.blood` supplies `src/model_diff.blood` and `src/bom.blood`. Keep identities, full digests, partial evidence and unverified declarations distinct.
 - `src/sidecar.blood`, the format readers and `src/zip_*.blood` hold static checks. `src/scan.blood` handles binary and archive walks.
 - `mcp/` and `scripts/action_scan.py` are bounded CLI adapters. Keep them standard-library only.
