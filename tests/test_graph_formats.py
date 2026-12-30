@@ -56,6 +56,56 @@ class GraphFormatTests(unittest.TestCase):
     def scan(self, path, expected=0):
         return json.loads(cli("model", "--json", path, expected=expected).stdout)["reports"][0]
 
+    def test_unrelated_assets_are_not_weights(self):
+        self.put("docs/assets/example.jpg", b"picture")
+        self.put("assets/example.jpg", b"picture")
+        self.put("variables/index", b"unrelated")
+        for root in (self.folder, self.folder / "docs"):
+            doc = json.loads(cli("model", "--bom", root, expected=2).stdout)
+            self.assertIn("model.no_weights", ids(doc))
+            self.assertFalse(doc["coverage"]["complete_for_selection"])
+            self.assertEqual(doc["weight_formats"], [])
+            self.assertEqual(doc["files"], [])
+        self.put("nested/saved_model.pb", saved())
+        self.put("nested/assets/images/example.jpg", b"picture")
+        doc = json.loads(cli("model", "--bom", self.folder).stdout)
+        self.assertEqual({f["name"]: f["weight"] for f in doc["files"]},
+                         {"nested/saved_model.pb": True, "nested/assets/images/example.jpg": False})
+
+    def test_multiple_hdf_configs_compare_by_record(self):
+        data = hdf(b'{"class_name":"Dense"}\0{"class_name":"Model"}')
+        self.put("model.h5", data)
+        old = self.root / "old"
+        old.mkdir()
+        (old / "model.h5").write_bytes(data)
+        same = json.loads(cli("diff-model", "--json", old, self.folder).stdout)
+        self.assertFalse(same["changed"])
+        self.assertEqual(same["changes"], [])
+        self.put("model.h5", data.replace(b"Model", b"Dense"))
+        diff = json.loads(cli("diff-model", "--json", old, self.folder, expected=1).stdout)
+        kinds = {c["kind"] for c in diff["changes"]}
+        self.assertIn("file.changed", kinds)
+        self.assertTrue(any(k.startswith("keras.config") for k in kinds))
+
+    def test_const_requires_own_data_extent(self):
+        self.put("net.bin", bytes(4))
+        for other in (b'<layer type="Parameter"><data offset="0" size="0"/></layer>',
+                      b'<layer type="Const"><data offset="0" size="4"/></layer>'):
+            for missing in (b'<layer type="Const"/>', b'<layer type="Const"><data/></layer>',
+                            b'<layer type="Const"><output><data offset="0" size="0"/></output></layer>'):
+                self.put("net.xml", b'<net><layers>' + missing + other +
+                         b'<data offset="0" size="0"/></layers></net>')
+                self.assertIn(b"openvino.structure", cli("model", self.folder, expected=1).stdout)
+        self.put("net.xml", ir().replace(b"</layers>", b'<layer type="Const"><data offset="4" size="1"/>'
+                                                       b'</layer></layers>'))
+        self.assertIn(b"openvino.bounds", cli("model", self.folder, expected=1).stdout)
+
+    def test_unknown_opset_is_reported(self):
+        for version in ("opset1", "opsetUnknown", "opset999", "opset0"):
+            self.put("net.xml", f'<net><layer type="Parameter" version="{version}"/></net>'.encode())
+            doc = json.loads(cli("model", "--bom", self.folder).stdout)
+            self.assertEqual("openvino.custom_layer" in ids(doc["files"][0]), version != "opset1")
+
     def test_savedmodel_ops_assets_and_variables(self):
         p = self.put("saved_model.pb", saved("EagerPyFunc", "words.txt"))
         self.assertIn("savedmodel.asset_missing", ids(self.scan(p)))

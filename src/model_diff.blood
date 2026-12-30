@@ -79,7 +79,7 @@ priv fn prompt_file(format: str) -> bool {
 }
 
 priv fn review_field(key: str) -> bool {
-    key != "prefix" && key != "zip.directory" && key != "keras.config"
+    key != "prefix" && key != "zip.directory" && !key.starts_with("keras.config")
 }
 
 // A newly introduced config can carry an entire loader and prompt. Surface

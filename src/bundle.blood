@@ -44,7 +44,7 @@ priv fn remote_asset(mut r: Report, file: Candidate, files: std.Set<str>, opts: 
         remote_graph(mut r, file, files, opts)?
     } else if file.kind == .Unknown {
         r.unsupported("Unrecognized Ollama layer. No fetch attempted")
-    } else if weight_asset(file.kind) || file.kind == .Native {
+    } else if prefix_asset(file.kind) {
         let src = remote_source(file.url, opts)?
         let buf = std.bytes.Bytes.new()
         let indexed = indexed_format(file)
@@ -96,7 +96,7 @@ priv fn local_asset(mut r: Report, file: Candidate, files: std.Set<str>, opts: O
     if file.kind == .Graph {
         local_graph(mut r, fd, file.name, files, opts)?
     } else {
-        let prefix = weight_asset(file.kind) || file.kind == .Native
+        let prefix = prefix_asset(file.kind)
         if !prefix && r.size > TEXT_LIMIT { return r.error("limit.sidecar", "Text file exceeds $TEXT_LIMIT bytes") }
         let indexed = indexed_format(file)
         let full_zip = indexed && (opts.full || opts.merkle) && r.size <= 4 * TEXT_LIMIT
@@ -169,9 +169,13 @@ priv fn local_catalog(mut inv: Inventory, base: str, dir: str, depth: u64, mut v
             continue
         }
         inv.listed += 1
-        let kind = asset_kind(name)
         if entry.kind == .File { let _ = inv.files.insert(name.clone()) }
-        inv.listing.push(ListingEntry { name: name.clone() })
+        inv.listing.push(ListingEntry { name: move name })
+    }
+    if depth != 0 { return }
+    for entry in inv.listing {
+        let name = entry.name.clone()
+        let kind = catalog_kind(name, inv.files)
         if kind == .Unknown { remember_file(mut inv.other, name, "other"); continue }
         let path = std.path.join(base, name)
         inv.items.push(Candidate { kind: kind, name: move name, url: move path })
@@ -258,7 +262,7 @@ priv fn inspect_bundle(mut out: Output, mut r: Report, mut inv: Inventory, opts:
             let used = std.num.max(stats.bytes_read, r.transfer.body_bytes)
             let remaining = opts.model_budget - std.num.min(opts.model_budget, used)
             if remaining == 0 || r.transfer.unmeasured_requests != 0 ||
-                ((weight_asset(file.kind) || file.kind == .Native) && stats.range_requests >= BUNDLE_RANGES) {
+                (prefix_asset(file.kind) && stats.range_requests >= BUNDLE_RANGES) {
                 remember_file(mut stats.unchecked, file.name, "limit", file.url)
                 continue
             }

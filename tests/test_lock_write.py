@@ -42,6 +42,32 @@ class AuthorTests(unittest.TestCase):
         cli("lock", "update", self.path)
         self.assertEqual(self.path.read_bytes(), other.read_bytes())
 
+    def test_optional_pin_still_enforces_inventory(self):
+        cli("lock", "init", self.path, "m.gguf")
+        doc = json.loads(self.path.read_bytes())
+        doc["policy"]["require_pinned_revision"] = False
+        del doc["models"][0]["sha256"]
+        self.path.write_text(json.dumps(doc))
+        cli("verify-lock", self.path)
+        (self.root / "m.gguf").write_bytes(self.data[:-1] + b"x")
+        self.assertIn(b"lock.inventory_drift", cli("verify-lock", self.path, expected=1).stdout)
+
+    def test_ollama_license_is_outside_lock_selection(self):
+        layer = "sha256:" + hashlib.sha256(self.data).hexdigest()
+        license_type = "application/vnd.ollama.image.license"
+        manifest = {"schemaVersion": 2, "layers": [
+            {"mediaType": "application/vnd.ollama.image.model", "size": len(self.data), "digest": layer},
+            {"mediaType": license_type, "size": 1, "digest": "sha256:" + "a"*64}]}
+        pages = {"/v2/library/m/manifests/latest": json.dumps(manifest).encode(),
+                 f"/v2/library/m/blobs/{layer}": (self.data, len(self.data))}
+        with mock_registry(pages):
+            cli("lock", "init", self.path, "https://ollama.com/library/m")
+            inv = json.loads(self.path.read_bytes())["models"][0]["inventory"]
+            coverage = json.loads(cli("model", "--bom", "https://ollama.com/library/m").stdout)["coverage"]
+            self.assertEqual((coverage["listed"], coverage["outside_selection"]), (2, 1))
+            self.assertEqual((inv["listed"], inv["coverage"], inv["outside"]), (2, "partial", [license_type]))
+            cli("verify-lock", self.path)
+
     def test_update_drift_and_preservation(self):
         cli("lock", "init", self.path, "m.gguf")
         before = self.path.read_bytes()

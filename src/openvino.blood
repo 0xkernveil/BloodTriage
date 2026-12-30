@@ -1,15 +1,15 @@
 namespace triage
 
-priv fn ir_topology(mut r: Report, raw: [u8]) -> u64 fails { ModelDataError, xml.Error } {
+priv fn ir_topology(mut r: Report, raw: [u8]) -> Option<u64> fails { ModelDataError, xml.Error } {
     let s = xml.Scanner.with_options(xml.Options { max_attributes: 128, max_token_bytes: 262144 })
     s.push(raw)
     s.finish()
     let stack: Vec<str> = []
     let root = false
     let layers: u64 = 0
-    let extent: u64 = 0
-    let constants: u64 = 0
-    let spans: u64 = 0
+    let extent: Option<u64> = .None
+    let const_depth: u64 = 0
+    let has_extent = false
     let bad = ModelDataError { message: "Malformed OpenVINO topology" }
     loop {
         let .Token { token } = s.next()? else { break }
@@ -17,6 +17,10 @@ priv fn ir_topology(mut r: Report, raw: [u8]) -> u64 fails { ModelDataError, xml
         if token.kind == .Declaration { fail bad }
         if token.kind == .EndTag {
             if stack.is_empty() || !std.bytes.eq(token.qualified(b), stack[stack.len() - 1]) { fail bad }
+            if stack.len() == const_depth {
+                if !has_extent { fail bad }
+                const_depth = 0
+            }
             stack.truncate(stack.len() - 1)
             continue
         }
@@ -28,6 +32,7 @@ priv fn ir_topology(mut r: Report, raw: [u8]) -> u64 fails { ModelDataError, xml
             if root || !token.named(b, "net") { fail bad }
             root = true
         }
+        let const_data = const_depth != 0 && stack.len() == const_depth && token.named(b, "data")
         if token.kind == .StartTag {
             if stack.len() >= 64 { fail bad }
             stack.push(std.text.from_utf8_slice(token.qualified(b)) ?? (fail bad))
@@ -36,38 +41,51 @@ priv fn ir_topology(mut r: Report, raw: [u8]) -> u64 fails { ModelDataError, xml
             layers += 1
             if layers > 50000 { fail bad }
             let kind = token.attr_qualified(b, "type") ?? (fail bad)
-            if kind.value(b) == "Const" { constants += 1 }
+            if const_depth != 0 { fail bad }
+            if kind.value(b) == "Const" || kind.value(b) == "Constant" {
+                if token.kind == .EmptyTag { fail bad }
+                const_depth = stack.len()
+                has_extent = false
+            }
             match kind.value(b) {
                 "Parameter" | "Input" | "Constant" | "Const" | "Result" | "Output" | "Convolution" |
                 "Add" | "Multiply" | "ReLU" | "Relu" | "MatMul" | "Reshape" | "Convert" | "SoftMax" |
                 "Transpose" | "Concat" | "MaxPool" | "ShapeOf" | "Gather" => (),
                 _ => r.once("openvino.custom_layer", "warning", "Unrecognized layer type. Review extension requirements"),
             }
-            if token.attr_qualified(b, "version") is .Some(version) && !version.value(b).starts_with("opset") {
-                r.once("openvino.custom_layer", "warning", "Layer references a nonstandard operation set")
+            if token.attr_qualified(b, "version") is .Some(version) {
+                match version.value(b) {
+                    "opset1" | "opset2" | "opset3" | "opset4" | "opset5" | "opset6" | "opset7" | "opset8" |
+                    "opset9" | "opset10" | "opset11" | "opset12" | "opset13" | "opset14" | "opset15" | "opset16" => (),
+                    _ => r.once("openvino.custom_layer", "warning", "Layer references an unrecognized operation set"),
+                }
             }
         }
+        if const_data {
+            if has_extent || token.attr_qualified(b, "offset").is_none() { fail bad }
+            has_extent = true
+        }
         if token.attr_qualified(b, "offset") is .Some(offset) {
-            spans += 1
             let size = token.attr_qualified(b, "size") ?? (fail bad)
             let start = decimal(offset.value(b)) ?? (fail bad)
             let len = decimal(size.value(b)) ?? (fail bad)
             if len > std.u64.MAX - start { fail bad }
-            extent = std.num.max(extent, start + len)
+            extent = .Some(std.num.max(extent ?? 0, start + len))
         }
     }
-    if !root || !stack.is_empty() || layers == 0 || constants > spans { fail bad }
+    if !root || !stack.is_empty() || layers == 0 { fail bad }
     extent
 }
 
 priv fn inspect_ir(mut r: Report, raw: [u8], weights: Option<u64>) {
     r.format = "OpenVINO IR"
     if raw.len() < r.size { return r.error("limit.openvino", "IR topology exceeds the metadata limit") }
-    let end = ir_topology(mut r, raw) ?? (return r.invalid("openvino.structure", "Invalid IR XML, declaration or weight extent"))
+    let extent = ir_topology(mut r, raw) ?? (return r.invalid("openvino.structure", "Invalid IR XML, declaration or weight extent"))
     r.fingerprint("openvino.topology", raw)
+    let .Some(end) = extent else { return }
     if weights is .Some(size) {
         if end > size { r.invalid("openvino.bounds", "Weight extent exceeds the paired binary") }
-    } else if end > 0 { r.error("openvino.weights_missing", "Supply the model directory with matching .bin weights") }
+    } else { r.error("openvino.weights_missing", "Supply the model directory with matching .bin weights") }
 }
 
 test "OpenVINO refuses external declarations" {

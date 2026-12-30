@@ -210,7 +210,7 @@ priv fn verify_entry(e: LockEntry, lock: ModelLock, opts: Options) -> LockResult
         } else { gate.error("lock.path", "Missing or unsafe local model path") }
     }
     let snap = std.mem.replace(mut out.snapshot, Snapshot {})
-    if e.inventory is .Some(expected) && !observed.is_empty() && observed == e.expected && out.code != 2 {
+    if e.inventory is .Some(expected) && !observed.is_empty() && (e.expected.is_empty() || observed == e.expected) && out.code != 2 {
         let actual = inventory_record(snap.files, out.listing)
         if std.json.encode(expected) != std.json.encode(actual) {
             gate.invalid("lock.inventory_drift", "File inventory or inspected evidence differs from the lock")

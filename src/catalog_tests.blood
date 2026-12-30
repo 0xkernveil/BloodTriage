@@ -163,3 +163,13 @@ test "GGUF selection keeps companions and distinct first shards before later mem
     assert inv.items.len() == 5 && inv.items[2].kind == .Card && inv.items[4].name == "z.gguf"
     assert inv.outside[0].name == "a-00002-of-00002.gguf"
 }
+
+test "Hub SavedModel companions require their own listed graph regardless of entry order" {
+    let raw = r#"{"sha":"abbaabbaabbaabbaabbaabbaabbaabbaabbaabba","siblings":[{"rfilename":"a/assets/img.jpg"},{"rfilename":"docs/assets/img.jpg"},{"rfilename":"b/variables/x"},{"rfilename":"b/saved_model.pbtxt"},{"rfilename":"a/saved_model.pb"}]}"#
+    let all = inventory(repository("https://huggingface.co/o/r")?, raw)?
+    assert all.items.len() == 4 && all.items[0].kind == .TensorData && all.items[1].kind == .TensorData
+    assert !weight_asset(all.items[0].kind)
+    let direct = inventory(repository("https://huggingface.co/o/r/resolve/main/a/saved_model.pb")?, raw)?
+    assert direct.items.len() == 2 && direct.items[0].name == "a/assets/img.jpg"
+    assert direct.items[1].name == "a/saved_model.pb"
+}

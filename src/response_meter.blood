@@ -1,0 +1,65 @@
+namespace triage
+
+// HttpStream consumes interim responses before exposing the final ReplyHead.
+// Observe plaintext only during open. Count wire bytes without retaining any
+// header values, even when a read splits CRLF or also contains body data.
+// HttpStream remains responsible for all parsing, validation and limits.
+@derive(Copy)
+priv struct HeaderMeter {
+    priv total: u64 = 0
+    priv current: u64 = 0
+    priv status: u64 = 0
+    priv matched: u64 = 0
+    priv done: bool = false
+}
+
+priv fn count_headers(mut m: HeaderMeter, bytes: [u8]) {
+    let end = b"\r\n\r\n"
+    for c in bytes {
+        if m.done { break }
+        // HTTP/1.x SP followed by the three status digits.
+        if m.current >= 9 && m.current < 12 {
+            if c < '0' || c > '9' { return }
+            m.status = m.status * 10 + c.to_u64() - 48
+        }
+        m.current += 1
+        if c == end[m.matched] { m.matched += 1 }
+        else { m.matched = if c == '\r' { 1 } else { 0 } }
+        if m.matched == 4 {
+            m.total += m.current
+            m.done = m.status >= 200 || m.status == 101
+            m.current = 0
+            m.matched = 0
+            m.status = 0
+        }
+    }
+}
+
+priv layer MeterNet(meter: std.sync.Mutex<HeaderMeter>): std.sys.Net needs { std.sys.Net } {
+    fn recv_upto(fd: std.os.Fd, mut into: std.bytes.Bytes, spare: u64) -> u64 fails { std.sys.IoError } {
+        let n = std.sys.Net.recv_upto(fd, mut into, spare)?
+        let bytes = into.view_range(into.len() - n, into.len())
+        std.sync.Mutex.with(meter) { mut m => count_headers(mut m, bytes) }
+        n
+    }
+    ..
+}
+
+priv layer MeterTls(meter: std.sync.Mutex<HeaderMeter>): http.Tls needs { http.Tls } {
+    fn read_within(s: http.TlsStream, max_bytes: u64, timeout_ns: Option<u64>) -> Option<Vec<u8>> fails { http.ClientError } {
+        let got = http.Tls.read_within(s, max_bytes, timeout_ns)?
+        if got is .Some(chunk) {
+            std.sync.Mutex.with(meter) { mut m => count_headers(mut m, chunk.view_of()) }
+        }
+        move got
+    }
+    ..
+}
+
+test "wire header accounting spans fragmented interim heads and excludes body bytes" {
+    let m = HeaderMeter {}
+    let heads = b"HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 103 Early Hints\r\n\r\nHTTP/1.1 206 Partial Content\r\n\r\n"
+    for i in 0..heads.len() { count_headers(mut m, heads[i..i + 1]) }
+    count_headers(mut m, b"body\r\n\r\n")
+    assert m.total == heads.len()
+}

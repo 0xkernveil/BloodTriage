@@ -294,6 +294,9 @@ priv fn inspect_prefix_asset(mut r: Report, raw: [u8], file: Candidate, files: s
         r.format = if magic == .Unknown { "Native filename" } else { magic.label() }
         note_native(mut r)
     } else if kind == .SavedModel {
+        if std.text.ascii_lower_str(file.name).ends_with(".pbtxt") {
+            return r.unsupported("Text-format SavedModel graphs are not decoded")
+        }
         inspect_saved(mut r, raw, file.name, files)
     } else if kind == .Hdf5 {
         inspect_hdf(mut r, raw)

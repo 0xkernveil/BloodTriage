@@ -101,36 +101,62 @@ priv struct Received {
     priv location: str
 }
 
+priv fn body_limit_error(ranged: bool) -> RemoteError {
+    if ranged { return network_error() }
+    RemoteError { id: "limit.bundle_bytes", message: "Remote metadata exceeds its byte budget" }
+}
+
+priv fn open_stream(meter: std.sync.Mutex<HeaderMeter>, dest: http.Url, mut req: http.ClientRequest,
+    cfg: http.StreamConfig, proxy: str, deadline: u64, ranged: bool) -> http.HttpStream from {}
+    needs { http.Tls, http.HostLookup, std.sys.Net, std.sys.Clock, std.sys.Poll } fails { RemoteError } {
+    let bad = network_error()
+    try {
+        if dest.scheme == .Http {
+            provide { MeterNet(meter) } { http.HttpStream.open(req, cfg)? }
+        } else if proxy.is_empty() {
+            provide { MeterTls(meter) } { http.HttpStream.open(req, cfg)? }
+        } else {
+            let end = std.num.min(deadline, std.sys.Clock.now() + 8000000000)
+            let conn = proxied(dest, proxy, end)?
+            req.timeout.total_ms = remaining_ms(deadline) catch { _ => { http.Tls.close(move conn); fail network_error() } }
+            provide { MeterTls(meter) } { http.HttpStream.open_tls(move conn, req, cfg)? }
+        }
+    } catch {
+        http.ClientError.Response { kind: .BodyTooLarge { .. }, .. } => fail body_limit_error(ranged),
+        _ => fail bad,
+    }
+}
+
 priv fn receive(mut r: Report, dest: http.Url, mut req: http.ClientRequest, limit: u64, deadline: u64, ranged: bool) -> Received
     needs { http.Tls, http.HostLookup, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Env } fails { RemoteError } {
     let bad = network_error()
     let cfg = http.StreamConfig { allow_http: true, allow_private_ips: true, max_head_bytes: 65536, max_body_bytes: .Some(limit) }
     req.timeout = http.ClientTimeout { connect_ms: 8000, total_ms: remaining_ms(deadline)? }
     let proxy = if dest.scheme == .Https { proxy_url(dest.host) } else { "" }
-    let s = try {
-        if proxy.is_empty() { http.HttpStream.open(req, cfg)? }
-        else {
-            let end = std.num.min(deadline, std.sys.Clock.now() + 8000000000)
-            let conn = proxied(dest, proxy, end)?
-            req.timeout.total_ms = remaining_ms(deadline) catch { _ => { http.Tls.close(move conn); fail network_error() } }
-            http.HttpStream.open_tls(move conn, req, cfg)?
-        }
-    } catch {
-        http.ClientError.Response { kind: .BodyTooLarge { .. }, .. } => {
-            if !ranged { fail RemoteError { id: "limit.bundle_bytes", message: "Remote metadata exceeds its byte budget" } }
-            fail bad
-        },
-        _ => fail bad,
-    }
+    let meter = std.sync.Mutex.new(HeaderMeter {})
+    defer { r.transfer.response_header_bytes += std.sync.Mutex.into_inner(move meter).total }
+    let s = open_stream(meter, dest, mut req, cfg, proxy, deadline, ranged)?
     defer http.HttpStream.close(move s)
     let head = s.reply_head()
-    r.transfer.response_header_bytes += head.body_start
     let body = std.bytes.Bytes.new()
-    while (s.next_chunk() ?? (fail bad)) is .Some(chunk) {
+    loop {
+        let next = s.next_chunk() catch {
+            http.ClientError.Response { kind: .BodyTooLarge { .. }, .. } => fail body_limit_error(ranged),
+            _ => fail bad,
+        }
+        let .Some(chunk) = move next else { break }
         r.transfer.body_bytes += chunk.len()
         body.push_bytes(chunk.view_of())
     }
-    let locations = s.headers().get_all("location")
+    let fields = s.headers()
+    if !ranged && head.status == 200 {
+        let invalid = RemoteError { id: "http.headers", message: "Expected complete identity-encoded metadata" }
+        if !fields.get_all("content-range").is_empty() { fail invalid }
+        for encoding in fields.get_all("content-encoding") {
+            if std.text.ascii_lower_str(encoding.trim()) != "identity" { fail invalid }
+        }
+    }
+    let locations = fields.get_all("location")
     if locations.len() > 1 { fail bad }
     let headers = head.headers
     if headers.ends_with("\r\n") { headers = headers[0..headers.len() - 2].clone() }

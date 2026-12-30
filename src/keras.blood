@@ -49,13 +49,13 @@ priv fn keras_records(mut r: Report, node: std.json.Cursor) fails { std.json.Bad
     while it.next_field()? is .Some(f) { keras_records(mut r, f.value)? }
 }
 
-priv fn keras_config(mut r: Report, raw: [u8]) fails { ModelDataError, std.json.Bad } {
+priv fn keras_config(mut r: Report, raw: [u8], index: u64 = 0) fails { ModelDataError, std.json.Bad } {
     validate_document(raw)?
     let root = std.json.Cursor.new(raw)
     if root.kind()? != .Object || (root.get_field("class_name")?.is_none() &&
         root.get_field("config")?.is_none() && root.get_field("layers")?.is_none()) {
         fail ModelDataError { message: "Expected a serialized Keras model or layer configuration" }
     }
-    r.fingerprint("keras.config", raw)
     keras_records(mut r, root)?
+    r.fingerprint(if index == 0 { "keras.config" } else { "keras.config[$index]" }, raw)
 }

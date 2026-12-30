@@ -34,7 +34,7 @@ priv fn hdf_start(raw: [u8], size: u64) -> Option<u64> {
 // candidate only, never proof of a link from an HDF5 object header.
 priv fn hdf_configs(mut r: Report, raw: [u8]) -> bool {
     let at: u64 = 0
-    let found = false
+    let found: u64 = 0
     let attempts: u64 = 0
     while at < raw.len() && attempts < 128 {
         let start = std.bytes.find_byte(raw, at, raw.len(), '{')
@@ -57,10 +57,10 @@ priv fn hdf_configs(mut r: Report, raw: [u8]) -> bool {
         }
         if depth != 0 { continue }
         let candidate = raw[start..at]
-        keras_config(mut r, candidate) catch { std.json.Bad { .. } => continue, ModelDataError { .. } => continue }
-        found = true
+        keras_config(mut r, candidate, found) catch { std.json.Bad { .. } => continue, ModelDataError { .. } => continue }
+        found += 1
     }
-    found
+    found > 0
 }
 
 priv fn inspect_hdf(mut r: Report, raw: [u8]) {

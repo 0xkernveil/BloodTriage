@@ -181,7 +181,10 @@ priv fn hub_inventory(repo: Repository, root: std.json.Cursor, compare_lock: boo
         inv.listing.push(ListingEntry {
             name: name.clone(), blob: move blob, in_scope: name.starts_with(repo.folder) && repo.selected.is_empty()
         })
-        let kind = asset_kind(name)
+    }
+    for listed in mut inv.listing {
+        let name = listed.name.clone()
+        let kind = catalog_kind(name, inv.files, repo.selected)
         if kind == .Unknown {
             remember_file(mut inv.other, name, "other")
             continue
@@ -192,7 +195,7 @@ priv fn hub_inventory(repo: Repository, root: std.json.Cursor, compare_lock: boo
             // A direct weight link includes its companions but never expands
             // to every alternative quantization or shard in the repository.
             if weight_asset(kind) {
-                if name != repo.selected && kind != .TensorData &&
+                if name != repo.selected &&
                     !(repo.selected.ends_with(".xml") && name == "${repo.selected[0..repo.selected.len() - 4]}.bin") {
                     remember_file(mut inv.outside, name, "selection", url)
                     continue
@@ -206,7 +209,7 @@ priv fn hub_inventory(repo: Repository, root: std.json.Cursor, compare_lock: boo
             continue
         }
         if !repo.selected.is_empty() {
-            inv.listing[inv.listing.len() - 1].in_scope = true
+            listed.in_scope = true
         }
         inv.items.push(Candidate { kind: kind, name: move name, url: move url })
     }
@@ -260,16 +263,16 @@ priv fn ollama_inventory(repo: Repository, root: std.json.Cursor, raw: [u8]) -> 
         if !id.starts_with("sha256:") || !hex_string(id[7..id.len()], 64) || size > 0x7fffffffffffffff {
             fail ModelDataError { message: "Invalid layer digest or length" }
         }
-        if media == "application/vnd.ollama.image.license" {
-            remember_file(mut inv.other, "License", "other")
-            continue
-        }
         if media == "application/vnd.ollama.image.model" { model = true }
         let kind = layer_kind(media)
         let name = media.clone()
         let count: u64 = 1
         while !inv.files.insert(name.clone()) { count += 1; name = "$media#$count" }
         inv.listing.push(ListingEntry { name: name.clone(), blob: .Some(id.clone()) })
+        if media == "application/vnd.ollama.image.license" {
+            remember_file(mut inv.other, name, "other")
+            continue
+        }
         inv.items.push(Candidate {
             kind: kind, name: move name, media: move media, url: "${repo.base}$id",
             hash: std.text.ascii_lower_str(id[7..id.len()].clone()), size: size

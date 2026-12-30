@@ -23,6 +23,9 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         srv = self.server
         srv.paths.append(self.path)
+        if isinstance(srv.mode, bytes):
+            self.wfile.write(srv.mode)
+            return
         if srv.observe:
             srv.observe(self.headers)
         if srv.redirect_to:
@@ -127,6 +130,38 @@ class HTTPTests(unittest.TestCase):
         run = cli("range", "--json", *extra, url, expected=expected)
         self.assertNotIn(b"do-not-log", run.stdout + run.stderr)
         return json.loads(run.stdout)["reports"][0]
+
+    def test_metadata_requires_complete_identity_response(self):
+        for extra in (b"Content-Range: bytes 0-1/4", b"Content-Encoding: gzip",
+                      b"Content-Encoding: identity\r\nContent-Encoding: gzip"):
+            raw = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n" + extra + b"\r\n\r\n{}"
+            with self.subTest(extra=extra), endpoint(mode=raw) as srv:
+                doc = json.loads(cli("model", "--bom", srv.url + "/config.json", expected=2).stdout)
+                self.assertFalse(doc["coverage"]["complete_for_selection"])
+                self.assertEqual(doc["coverage"]["full_file_hashes"], 0)
+                self.assertIsNone(doc["files"][0]["sha256"])
+                self.assertIn("http.headers", ids(doc["files"][0]))
+
+    def test_chunked_and_fixed_metadata_budget(self):
+        for body in (b"Content-Length: 65537\r\n\r\n",
+                     b"Transfer-Encoding: chunked\r\n\r\n10001\r\n" + bytes(65537) + b"\r\n0\r\n\r\n"):
+            with self.subTest(header=body[:25]), endpoint(mode=b"HTTP/1.1 200 OK\r\n" + body) as srv:
+                doc = json.loads(cli("model", "--bom", "--max-model-kib", "64",
+                                     srv.url + "/config.json", expected=2).stdout)
+                self.assertIn("limit.bundle_bytes", ids(doc["files"][0]))
+                self.assertTrue(doc["coverage"]["budget_exhausted"])
+                self.assertFalse(doc["coverage"]["complete_for_selection"])
+
+    def test_interim_headers_counted(self):
+        body = model() + bytes(32)
+        size = len(body)
+        head = (b"HTTP/1.1 103 Early Hints\r\nLink: </a>\r\n\r\n"
+                b"HTTP/1.1 206 Partial Content\r\n"
+                + f"Content-Length: {size}\r\nContent-Range: bytes 0-{size-1}/{size}\r\n\r\n".encode())
+        with endpoint(mode=head + body) as srv:
+            transfer = self.inspect(srv)["transfer"]
+            self.assertEqual(transfer["response_header_bytes"], len(head))
+            self.assertEqual(transfer["body_bytes"], size)
 
     def test_complete_read_records_digest_even_if_gguf_magic_is_invalid(self):
         raw = b"wrong format"
