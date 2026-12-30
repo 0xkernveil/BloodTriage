@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.5.0 · experimental, unreleased
+## [0.5.0](https://github.com/0xkernveil/BloodTriage/releases/tag/v0.5.0) · experimental (2026-12-30)
 
 - Pin Blood 0.0.28. Use native HTTP/1.1 and static AWS-LC TLS 1.3 for model requests. Linux cross-builds now target glibc.
 - Generate sorted v1 locks with `lock init`, review revision changes with `lock update` and verify companion inventories. Existing v1 locks remain readable.
