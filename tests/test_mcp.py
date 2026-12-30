@@ -219,6 +219,14 @@ class McpTests(unittest.TestCase):
                 self.assertTrue(response["isError"])
                 self.assertIn(phrase, response["content"][0]["text"])
 
+    def test_timeout_after_scanner_closes_output(self):
+        sleeper = self.stub("import os,time\nos.close(1)\ntime.sleep(10)\n")
+        with client("--root", self.root, "--timeout", "1", binary=sleeper) as c:
+            response = c.call("scan_local_path", {"path": "clean.gguf"})
+            self.assertTrue(response["isError"])
+            self.assertIn("timed out", response["content"][0]["text"])
+            self.assertEqual(c.request("ping")["result"], {})
+
     def test_timeout_and_cancellation_reap_child(self):
         pid = self.work / "started"
         sleeper = self.stub(f"import os,time,pathlib\npathlib.Path({str(pid)!r}).write_text(str(os.getpid()))\n"

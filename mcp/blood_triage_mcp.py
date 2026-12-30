@@ -143,7 +143,19 @@ def run_scanner(cmd, timeout, cancelled):
                 data.extend(chunk)
                 if len(data) > MAX_OUTPUT:
                     raise ToolError("Report exceeds 2 MiB. Narrow the selection.")
-        status = proc.wait(timeout=max(0.01, deadline - time.monotonic()))
+        # A scanner may close stdout before exiting. Keep the same deadline
+        # and cancellation behavior while waiting for its exit status.
+        while True:
+            if cancelled.is_set():
+                raise ToolError("Cancelled")
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise ToolError("Scan timed out. Narrow the selection or increase --timeout.")
+            try:
+                status = proc.wait(timeout=min(0.1, remaining))
+                break
+            except subprocess.TimeoutExpired:
+                continue
     finally:
         if proc.poll() is None:
             terminate(proc)
