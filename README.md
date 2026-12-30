@@ -9,7 +9,7 @@
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-dc1d34?style=flat-square" alt="MIT License" /></a>
   <img src="https://img.shields.io/badge/version-v0.4.0%20experimental-18181b?style=flat-square" alt="v0.4.0 experimental" />
-  <img src="https://img.shields.io/badge/written%20in-Blood%200.0.22-dc1d34?style=flat-square" alt="Written in Blood 0.0.22" />
+  <img src="https://img.shields.io/badge/written%20in-Blood%200.0.28-dc1d34?style=flat-square" alt="Written in Blood 0.0.28" />
   <img src="https://img.shields.io/badge/support-HF%20%7C%20Ollama%20%7C%20GGUF%20%7C%20Safetensors%20%7C%20Pickle%20%7C%20ONNX%20%7C%20MCP-18181b?style=flat-square" alt="HF | Ollama | GGUF | Safetensors | Pickle | ONNX | MCP" />
 </p>
 
@@ -20,7 +20,7 @@
 Give it a Hugging Face or Ollama link, a local snapshot or a release artifact. It tells you which files it inspected, which loader or template deserves review and which bytes it never read. Public scans need **no API key, model runtime or Ollama daemon**.
 
 > [!NOTE]
-> **Independent project.** BloodTriage uses [Blood 0.0.22](https://github.com/anomalyco/blood) and has no affiliation with Anomaly or the Blood language team.
+> **Independent project.** BloodTriage uses [Blood 0.0.28](https://github.com/anomalyco/blood) and has no affiliation with Anomaly or the Blood language team.
 > Explore [BloodDB](https://github.com/0xkernveil/BloodDB) for versioned local data and [BloodLog](https://github.com/0xkernveil/BloodLog) for streaming log analysis.
 
 [Quick start](#quick-start) · [25-model report](bench/public-models-report.md) · [Agent skill](skills/blood-triage/SKILL.md) · [MCP](mcp/README.md) · [GitHub Action](action.yml)

@@ -59,6 +59,7 @@ priv fn add_import(mut r: Report, mut image: Image, mut work: Work, name: str, l
 
 priv fn isa_label(kind: binfmt.IsaKind) -> str {
     match kind {
+        .Aes => "AES", .Pclmul => "PCLMUL", .Sha => "SHA", .Adx => "ADX",
         .Vex => "VEX", .Evex => "EVEX", .Bmi1 => "BMI1", .Bmi2 => "BMI2",
         .Fma => "FMA", .Tzcnt => "TZCNT", .Lzcnt => "LZCNT", .Popcnt => "POPCNT",
         .Movbe => "MOVBE", .Crc32 => "CRC32", .Sse3 => "SSE3", .Ssse3 => "SSSE3",

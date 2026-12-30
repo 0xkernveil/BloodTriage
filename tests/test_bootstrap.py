@@ -26,10 +26,10 @@ class BootstrapTests(unittest.TestCase):
         shutil.copy2(ROOT / ".local/toolchain/blood", self.blood)
         run = subprocess.run([self.script], capture_output=True, timeout=15)
         self.assertEqual(run.returncode, 0, run.stderr)
-        self.assertIn(b"blood 0.0.22 ", run.stdout)
+        self.assertIn(b"blood 0.0.28 ", run.stdout)
 
     def test_tampered_cache_rejected_before_version_probe(self):
-        self.blood.write_text("#!/bin/sh\ntouch executed\necho 'blood 0.0.22 (fake)'\n")
+        self.blood.write_text("#!/bin/sh\ntouch executed\necho 'blood 0.0.28 (fake)'\n")
         self.blood.chmod(0o755)
         run = subprocess.run([self.script], capture_output=True, timeout=15)
         self.assertFalse((self.root / "executed").exists())

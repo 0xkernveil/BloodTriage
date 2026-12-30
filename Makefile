@@ -1,3 +1,4 @@
+export BLOOD_VERSION := 0.0.28
 BLOOD ?= $(if $(wildcard .local/toolchain/blood),.local/toolchain/blood,blood)
 PYTHON ?= python3
 .NOTPARALLEL:

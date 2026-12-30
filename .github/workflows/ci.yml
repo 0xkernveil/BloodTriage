@@ -50,10 +50,10 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends clang-19 curl openssl
           echo "BLOOD_CC=clang-19" >> "$GITHUB_ENV"
-      - name: Bootstrap and verify the native scanner
+      - name: Bootstrap Blood 0.0.28 and verify the native scanner
         env:
           BLOOD_NO_VERDICT_CACHE: "1"
-        run: make bootstrap && make verify
+        run: make BLOOD_VERSION=0.0.28 bootstrap && make verify
       - name: Check saved evidence
         run: |
           python3 -m unittest discover -s bench -p 'test_*.py'

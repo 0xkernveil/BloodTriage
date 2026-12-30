@@ -2,7 +2,7 @@
 
 Blood Triage source is distributed under the [MIT License](LICENSE). External tools and dependencies retain their own licenses.
 
-The [lockfile](package.lock) pins `binfmt`, `gguf`, `merkle`, `tar` and `zip` from [Blood v0.0.22](https://github.com/anomalyco/blood/tree/v0.0.22). Bootstrap fetches the compiler and package sources separately. This project does not vendor the compiler or those packages.
+The [lockfile](package.lock) pins `binfmt`, `gguf`, `merkle`, `tar` and `zip` from [Blood v0.0.28](https://github.com/anomalyco/blood/tree/v0.0.28). Bootstrap fetches the compiler and package sources separately. This project does not vendor the compiler or those packages.
 
 When packaging native executables, carry the exact compiler distribution's `LICENSE`, `THIRD-PARTY-NOTICES.md` and `UNICODE-LICENSE.txt` with the project license. For a bootstrap installation these are in `.local/toolchain/`. The upstream notices describe the full Blood distribution. Some of its components are unused by the scanner.
 
