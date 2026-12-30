@@ -90,7 +90,7 @@ test "model token is automatically limited to Hugging Face" {
     for url in ["https://ollama.com/library/m", "https://registry.ollama.ai/v2/library/m",
         "https://huggingface.co.other/m", "https://another.test/model.gguf"] {
         let s = remote_source(url, opts)?
-        assert s.bearer_env.is_none() && s.strip_env.is_some()
+        assert s.bearer_env.is_none()
     }
     assert remote_source("https://HuggingFace.co/api/models/a/b", opts)?.bearer_env.is_some()
     assert (try remote_source("http://huggingface.co/owner/repo", opts)).is_err()

@@ -127,7 +127,8 @@ priv fn local_identity(snap: Snapshot) -> Option<str> {
 }
 
 priv fn lock_remote(mut out: Output, e: LockEntry, cfg: Options, mut gate: Report) -> str
-    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env,
+        std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Dns, std.sys.Random, std.sys.TlsRoots, tls.Tls, std.sys.Stdio } fails { std.sys.IoError } {
     let repo = repository(e.target) catch { RemoteError { id, message } => { gate.error(id, message); return "" } }
     let r = Report { path: e.target.clone(), format: if repo.ollama { "Ollama" } else { "Hugging Face" } }
     // The request URL already pins the commit. Compare the returned identity
@@ -171,7 +172,8 @@ priv struct LockResult {
 }
 
 priv fn verify_entry(e: LockEntry, lock: ModelLock, opts: Options) -> LockResult
-    needs { std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Env } fails { std.sys.IoError } {
+    needs { std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Env,
+        std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Dns, std.sys.Random, std.sys.TlsRoots, tls.Tls } fails { std.sys.IoError } {
     let gate = Report { path: e.name.clone() }
     let cfg = opts.clone()
     cfg.action = "model"
@@ -244,7 +246,8 @@ priv fn write_lock_result(mut out: Output, result: LockResult, opts: Options)
     out.code = std.num.max(out.code, result.exit_code)
 }
 
-priv fn run_lock(opts: Options) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Env }
+priv fn run_lock(opts: Options) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Env,
+        std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Dns, std.sys.Random, std.sys.TlsRoots, tls.Tls }
     fails { std.sys.IoError } {
     let out = Output {}
     if opts.output == "sarif" { out = begin_output(opts)? }

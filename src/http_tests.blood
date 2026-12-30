@@ -35,11 +35,11 @@ test "URL classification, redaction and exact Hugging Face path conversion" {
     }
 }
 
-test "curl metadata is delimited from arbitrary body bytes" {
-    let (end, code, url) = curl_footer(b"\x00\n403\nx\n206\nhttps://example.test/a?x")?
-    assert code == 206 && end == 7 && url == "https://example.test/a?x"
-    assert (try curl_footer(b"206")).is_err()
-    assert (try curl_footer(b"x\n206\nhttp://a\nb")).is_err()
+test "native redirect resolution keeps the query and checks origin" {
+    let u = http.parse_url("https://example.test/asset")?
+    assert http.same_origin(u, http.resolve_location(u, "/target?key=x")?)
+    assert !http.same_origin(u, http.resolve_location(u, "//other.test/asset")?)
+    assert http.url_text(http.resolve_location(u, "/target?key=x")?) == "https://example.test/target?key=x"
 }
 
 test "GGUF adaptive target caps extreme tensor counts" {

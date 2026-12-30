@@ -1,4 +1,4 @@
-"""Exercise the real curl transport, including responses a range client must reject."""
+"""Exercise the native HTTP transport, including responses a range client must reject."""
 from contextlib import contextmanager
 import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -13,7 +13,7 @@ import threading
 import unittest
 from urllib.parse import quote
 
-from support import cli, ids, model, text, string
+from support import BINARY, cli, ids, model, text, string
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -28,6 +28,7 @@ class Handler(BaseHTTPRequestHandler):
         if srv.redirect_to:
             self.send_response(302)
             self.send_header("Location", srv.redirect_to)
+            self.send_header("Content-Length", "0")
             self.end_headers()
             return
         if srv.mode.isdigit():
@@ -120,7 +121,6 @@ def endpoint(*, prefix=None, payload_size=8 * (1 << 30), tail=b"", mode="ok", tl
             thread.join(timeout=3)
 
 
-@unittest.skipUnless(Path("/usr/bin/curl").exists(), "range transport requires system curl")
 class HTTPTests(unittest.TestCase):
     def inspect(self, endpoint, expected=0, path="/fixture", extra=()):
         url = endpoint.url + path + "?token=do-not-log#fragment"
@@ -148,7 +148,7 @@ class HTTPTests(unittest.TestCase):
             self.assertEqual(result["scope"], "header+trailer")
             self.assertIsNone(result["sha256"])
 
-    def test_signed_redirect_uses_private_curl_config(self):
+    def test_signed_redirect_never_writes_credentials(self):
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, TMPDIR=tmp):
             configs = []
 
@@ -157,9 +157,26 @@ class HTTPTests(unittest.TestCase):
 
             with endpoint(tail=b"MZ demo only", observe=observe) as srv:
                 self.inspect(srv, path="/redirect")
-                self.assertEqual(configs[-1], [(0o600, f'url = "{srv.url}/fixture1?signature=do-not-log"\n')])
+                self.assertTrue(all(not files for files in configs))
                 self.assertEqual(srv.paths[-2:], ["/fixture1?signature=do-not-log"] * 2)
             self.assertFalse(list(Path(tmp).iterdir()))
+
+    def test_redirect_limit(self):
+        with endpoint() as srv:
+            srv.redirect_to = srv.url + "/loop"
+            self.assertIn("http.transport", ids(self.inspect(srv, 2)))
+            self.assertEqual(len(srv.paths), 6)
+
+    def test_scanner_needs_no_curl(self):
+        self.assertNotIn(b"/usr/bin/curl", BINARY.read_bytes())
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, PATH=tmp):
+            marker = Path(tmp, "called")
+            trap = Path(tmp, "curl")
+            trap.write_text("#!/bin/sh\n: > " + str(marker) + "\nexit 1\n")
+            trap.chmod(0o700)
+            with endpoint() as srv:
+                self.inspect(srv)
+            self.assertFalse(marker.exists())
 
     def test_large_header_extends_without_overlapping_body_reads(self):
         prefix = model(count=1 << 31, extra=[text("test.large", "a" * 70000)])

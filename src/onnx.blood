@@ -283,7 +283,8 @@ priv fn consume_graph(mut r: Report, mut walk: GraphWalk, start: u64, raw: [u8],
 }
 
 priv fn remote_graph(mut r: Report, file: Candidate, files: std.Set<str>, opts: Options)
-    needs { std.sys.Process, std.sys.Fs, std.sys.Env } fails { RemoteError } {
+    needs { std.sys.Fs, std.sys.Env,
+        std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Dns, std.sys.Random, std.sys.TlsRoots, tls.Tls } fails { RemoteError } {
     let src = remote_source(file.url, opts)?
     let buf = std.bytes.Bytes.new()
     let limit = std.num.min(opts.model_budget, std.num.min(opts.header_limit, TEXT_LIMIT))

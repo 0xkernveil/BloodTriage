@@ -45,7 +45,8 @@ priv fn diff_text(d: Diff, a: Report, b: Report, verbose: bool) -> str {
     s
 }
 
-priv fn diff_input(index: u64, opts: Options) -> Report needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
+priv fn diff_input(index: u64, opts: Options) -> Report needs { std.sys.Fs, std.sys.Process, std.sys.Env,
+        std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Dns, std.sys.Random, std.sys.TlsRoots, tls.Tls } {
     let path = opts.paths[index].clone()
     if opts.remote_diff && index < opts.literal_from && url_like(path) {
         // Preflight both operands before contacting either origin. A repository
@@ -70,7 +71,8 @@ priv fn diff_input(index: u64, opts: Options) -> Report needs { std.sys.Fs, std.
     move loaded.report
 }
 
-priv fn run_diff(opts: Options) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Env }
+priv fn run_diff(opts: Options) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Env,
+        std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Dns, std.sys.Random, std.sys.TlsRoots, tls.Tls }
     fails { std.sys.IoError } {
     let a = diff_input(0, opts)
     let b = diff_input(1, opts)

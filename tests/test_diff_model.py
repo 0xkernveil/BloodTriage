@@ -168,7 +168,7 @@ class ModelDiffTests(unittest.TestCase):
             cli("diff-model", *args, expected=2)
 
 
-@unittest.skipUnless(shutil.which("openssl") and Path("/usr/bin/curl").exists(), "needs TLS fixture tools")
+@unittest.skipUnless(shutil.which("openssl"), "needs TLS fixture tools")
 class RegistryDiffTests(unittest.TestCase):
     old_id = "a" * 40
     new_id = "b" * 40

@@ -1,7 +1,7 @@
 namespace triage
 
 // The transport owns redirects, TLS and bounded capture. Keep all protocol
-// checks in Blood and never use a shell, a user curl config or a file output path.
+// checks in Blood and never use a shell, a subprocess or a file output path.
 priv struct RemoteError { priv id: str, priv message: str }
 
 priv struct RangeHeader {
@@ -15,7 +15,6 @@ priv struct Remote {
     priv range_limit: u64 = std.u64.MAX
     priv byte_limit: u64 = std.u64.MAX
     priv bearer_env: Option<str> = .None
-    priv strip_env: Option<str> = .None
     priv effective_url: str = ""
     priv size: u64 = 0
     priv etag: str = ""
@@ -128,52 +127,6 @@ priv fn status_error(code: u64) -> RemoteError {
     RemoteError { id: "http.status", message: "HTTP $code: $detail" }
 }
 
-// curl appends LF, three status digits, LF and its final URL after the binary body.
-priv fn curl_footer(b: [u8]) -> (u64, u64, str) fails { RemoteError } {
-    let bad = RemoteError { id: "http.transport", message: "Missing or invalid curl response metadata" }
-    let pos = b.len()
-    while pos > 0 && b[pos - 1] != 10 {
-        if b.len() - pos >= 16384 { fail bad }
-        pos -= 1
-    }
-    if pos < 5 || b[pos - 5] != 10 { fail bad }
-    let code = std.text.from_utf8_slice(b[pos - 4..pos - 1]) ?? (fail bad)
-    let effective = std.text.from_utf8_slice(b[pos..b.len()]) ?? (fail bad)
-    (pos - 5, decimal(code)?, move effective)
-}
-
-// Account for curl's received response bodies even if the scanner later
-// refuses the response. HTTP headers have a separate counter. These figures
-// exclude requests, TLS framing, retransmission and other network overhead.
-priv const CURL_METRICS: str = "\n%{size_download}\n%{size_header}\n%{http_code}\n%{url_effective}"
-
-priv fn metric_number(raw: [u8], mut end: u64) -> u64 fails { RemoteError } {
-    let bad = RemoteError { id: "http.transport", message: "Invalid curl size counters" }
-    let pos = end
-    while pos > 0 && raw[pos - 1] != 10 {
-        if end - pos >= 20 { fail bad }
-        pos -= 1
-    }
-    if pos == 0 { fail bad }
-    let count = std.text.from_utf8_slice(raw[pos..end]) ?? (fail bad)
-    end = pos - 1
-    decimal(count)?
-}
-
-priv fn measured_footer(mut r: Report, raw: [u8]) -> (u64, u64, str) fails { RemoteError } {
-    let (end, code, effective) = curl_footer(raw)?
-    let headers = metric_number(raw, mut end)?
-    let body = metric_number(raw, mut end)?
-    // No single curl capture is allowed to be remotely this large.
-    if headers > 1024 * MIB || body > 1024 * MIB || r.transfer.unmeasured_requests == 0 {
-        fail RemoteError { id: "http.transport", message: "Impossible curl byte counts" }
-    }
-    r.transfer.unmeasured_requests -= 1
-    r.transfer.body_bytes += body
-    r.transfer.response_header_bytes += headers
-    (end, code, move effective)
-}
-
 priv fn valid_env_name(name: str) -> bool {
     if name.is_empty() || name.len() > 128 { return false }
     for i in 0..name.len() {
@@ -191,56 +144,26 @@ priv fn valid_bearer(token: str) -> bool {
     true
 }
 
-priv fn curl_run(cmd: std.sys.Command, limit: u64) -> std.sys.BytesOutput
-    needs { std.sys.Process } fails { RemoteError } {
-    std.sys.run_bytes(cmd, limit) catch {
-        std.sys.IoError { .. } => fail RemoteError { id: "http.transport", message: "Could not start /usr/bin/curl or request timed out" }
-    }
-}
-
-priv fn strip_env_var(mut cmd: std.sys.Command, name: str) needs { std.sys.Env } {
-    // Preserve proxy and CA settings, without forwarding the token variable.
-    let env: Vec<str> = []
-    for entry in std.sys.Env.vars_bytes() {
-        let key = entry.key.to_str() ?? (continue)
-        if key == name || key == "HF_TOKEN" || key.is_empty() { continue }
-        let value = entry.value.to_str() ?? (continue)
-        env.push("$key=$value")
-    }
-    cmd.env = .Some(move env)
-}
-
-priv fn fetch_range(mut cmd: std.sys.Command, remote: Remote, target: str, limit: u64) -> std.sys.BytesOutput
-    needs { std.sys.Process, std.sys.Fs, std.sys.Env } fails { RemoteError } {
-    if remote.strip_env is .Some(hidden) { strip_env_var(mut cmd, hidden) }
-    // public_url rejects controls and backslashes. Quote literal double
-    // quotes too, so the target cannot add curl config directives.
-    let url = target.replace("\"", "\\\"")
-    let config = "url = \"$url\"\n"
-    if remote.bearer_env is .Some(name) {
-        let bad = RemoteError { id: "http.auth_config", message: "Invalid or unavailable bearer environment variable" }
-        if !valid_env_name(name) { fail bad }
-        let .Some(token) = std.sys.Env.var(name) else { fail bad }
-        if !valid_bearer(token) { fail bad }
-        if remote.strip_env.is_none() { strip_env_var(mut cmd, name) }
-        // Curl strips Authorization on cross-origin redirects. Pinned
-        // requests must enforce that boundary themselves.
-        if starts_ascii(target, "https://") && https_origin(target) == https_origin(remote.url) {
-            let escaped = token.replace("\\", "\\\\").replace("\"", "\\\"")
-            config.push("header = \"Authorization: Bearer $escaped\"\n")
+priv fn native_get(mut r: Report, src: Remote, target: str, start: u64, count: u64, ranged: bool, budget: u64) -> Received
+    needs { std.sys.Fs, std.sys.Env, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Dns, std.sys.Random, std.sys.TlsRoots, tls.Tls }
+    fails { RemoteError } {
+    let path = std.sys.Env.var("CURL_CA_BUNDLE") ?? std.sys.Env.var("SSL_CERT_FILE") ?? ""
+    provide { http.DnsLookup } {
+        if !path.is_empty() {
+            let pem = std.sys.Fs.read(path) ?? (fail network_error())
+            provide { PemRoots(move pem), http.tls.Live } {
+                return exchange(mut r, src, target, start, count, ranged, budget)?
+            }
+        }
+        provide { http.tls.Live } {
+            exchange(mut r, src, target, start, count, ranged, budget)?
         }
     }
-    let io = RemoteError { id: "http.config", message: "Cannot write private curl configuration" }
-    let file = std.fs_ops.TempFile.create("blood-triage-curl") ?? (fail io)
-    defer file.remove()
-    file.write_all(config) ?? (fail io)
-    cmd.args.push("--config")
-    cmd.args.push(file.path().clone())
-    curl_run(cmd, limit)?
 }
 
 priv fn request_range(mut remote: Remote, mut r: Report, start: u64, n: u64, mut dest: std.bytes.Bytes)
-    needs { std.sys.Process, std.sys.Fs, std.sys.Env } fails { RemoteError } {
+    needs { std.sys.Fs, std.sys.Env,
+        std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Dns, std.sys.Random, std.sys.TlsRoots, tls.Tls } fails { RemoteError } {
     if n == 0 || r.transfer.body_bytes >= remote.byte_limit || n > remote.byte_limit - r.transfer.body_bytes {
         fail RemoteError { id: "limit.bundle_bytes", message: "Remote model byte budget exhausted" }
     }
@@ -251,44 +174,18 @@ priv fn request_range(mut remote: Remote, mut r: Report, start: u64, n: u64, mut
     // A strong validator is scoped to the pinned resource. Never refresh it
     // mid-scan, even if a different target advertises the same size and ETag.
     let target = if pinned { remote.effective_url.clone() } else { remote.url.clone() }
-    let https = starts_ascii(target, "https://")
-    let cmd = std.sys.command("/usr/bin/curl")
-    let protocols = if https { "=https" } else { "=http,https" }
-    cmd.args = [
-        "--disable", "--silent", "--globoff", "--location", "--max-redirs", if pinned { "0" } else { "5" },
-        "--proto", protocols.clone(), "--proto-redir", move protocols, "--suppress-connect-headers",
-        "--include", "--header", "Accept-Encoding: identity", "--connect-timeout", "8",
-        "--max-time", "25", "--max-filesize", "$n", "--range", "$start-${start + n - 1}",
-        "--write-out", CURL_METRICS
-    ]
-    if remote.size != 0 {
-        if remote.etag.is_empty() {
-            fail RemoteError { id: "http.validator", message: "Cannot combine ranges without a strong ETag" }
-        }
-        cmd.args.push("--header")
-        cmd.args.push("If-Range: ${remote.etag}")
+    if remote.size != 0 && remote.etag.is_empty() {
+        fail RemoteError { id: "http.validator", message: "Cannot combine ranges without a strong ETag" }
     }
-    cmd.timeout_ns = 30000000000
-    let out = fetch_range(mut cmd, remote, target, n + 65536 + 16384 + 48)?
-    r.transfer.requests += 1
-    r.transfer.unmeasured_requests += 1
-    r.range_requests += 1
-    let transport = RemoteError { id: "http.transport", message: "Range request failed or exceeded its byte/time budget (${out.status})" }
-    if out.truncated || out.timed_out || out.spawn.is_some() { fail transport }
-    let captured = out.stdout.view_of()
-    let (end, code, effective) = measured_footer(mut r, captured)?
-    if !exit_ok(out.status) && code == 200 {
-        fail RemoteError { id: "http.transport", message: "HTTP 200 ignored Range or returned HTML and exceeded the transport budget" }
-    }
-    if code == 0 || (!exit_ok(out.status) && code == 206) { fail transport }
-    if code != 206 { fail status_error(code) }
-    let _ = public_url(effective)?
-    let raw = captured[0..end]
-    let h = parse_partial(raw, start, n, https, effective)?
+    let budget = remote.byte_limit - r.transfer.body_bytes
+    let response = native_get(mut r, remote, target, start, n, true, budget)?
+    if response.code != 206 { fail status_error(response.code) }
+    let raw = response.body.view_of()
+    let h = validate_partial(response.head, start, n, raw.len(), 0)?
     if remote.size != 0 && (remote.size != h.total || remote.etag != h.etag) {
         fail RemoteError { id: "http.changed", message: "The ETag or size changed between requests" }
     }
-    remote.effective_url = move effective
+    remote.effective_url = response.effective.clone()
     remote.size = h.total
     remote.etag = h.etag.clone()
     r.size = h.total
@@ -325,14 +222,12 @@ priv fn gguf_target(b: [u8], cap: u64) -> u64 {
 priv fn remote_source(url: str, opts: Options) -> Remote fails { RemoteError } {
     let src = Remote { url: fetch_url(url), range_limit: opts.range_limit }
     if opts.action == "model" {
-        src.strip_env = .Some("HF_TOKEN")
         src.byte_limit = opts.model_budget
     }
     if opts.bearer_env.is_some() {
         if !starts_ascii(url, "https://") {
             fail RemoteError { id: "http.auth_insecure", message: "--bearer-env requires an https:// URL" }
         }
-        src.strip_env = opts.bearer_env.clone()
         if (opts.action != "model" && !opts.bearer_hf_only) || starts_ascii(url, HUB) {
             src.bearer_env = opts.bearer_env.clone()
         }
@@ -344,38 +239,21 @@ priv fn remote_source(url: str, opts: Options) -> Remote fails { RemoteError } {
 // Configs and manifests must fit in one complete, bounded response. They are
 // never combined with ranges. Signed URLs and HTTP bodies stay out of errors.
 priv fn bounded_get(mut r: Report, url: str, opts: Options, maximum: u64) -> Vec<u8>
-    needs { std.sys.Process, std.sys.Fs, std.sys.Env } fails { RemoteError } {
+    needs { std.sys.Fs, std.sys.Env,
+        std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Dns, std.sys.Random, std.sys.TlsRoots, tls.Tls } fails { RemoteError } {
     let limit = std.num.min(maximum, opts.model_budget)
     let _ = public_url(url)?
     let src = remote_source(url, opts)?
-    let cmd = std.sys.command("/usr/bin/curl")
-    let protocols = if starts_ascii(url, "https://") { "=https" } else { "=http,https" }
-    cmd.args = [
-        "--disable", "--silent", "--globoff", "--location", "--max-redirs", "5",
-        "--proto", protocols.clone(), "--proto-redir", "=https",
-        "--header", "Accept-Encoding: identity", "--connect-timeout", "8",
-        "--max-time", "15", "--max-filesize", "$limit", "--write-out", CURL_METRICS
-    ]
-    cmd.timeout_ns = 20000000000
-    let out = fetch_range(mut cmd, src, src.url, limit + 16432)?
-    r.transfer.requests += 1
-    r.transfer.unmeasured_requests += 1
-    let bad = RemoteError { id: "model.fetch", message: "Request failed or exceeded its $limit byte or time limit" }
-    if out.truncated || out.timed_out || out.spawn.is_some() { fail bad }
-    let (end, code, effective) = measured_footer(mut r, out.stdout.view_of())?
-    if out.status is .Code { code: 63 } {
-        fail RemoteError { id: "limit.bundle_bytes", message: "Remote metadata exceeds its byte budget" }
-    }
-    if code == 0 || !exit_ok(out.status) || end > limit { fail bad }
+    let response = native_get(mut r, src, src.url, 0, limit, false, opts.model_budget)?
+    let code = response.code
     if code != 200 {
         fail RemoteError { id: "http.status", message: "HTTP $code fetching model metadata. Check the link, revision and access" }
     }
-    let _ = public_url(effective)?
-    out.stdout.truncate(end)
-    std.mem.replace(mut out.stdout, [])
+    std.mem.replace(mut response.body, [])
 }
 
-priv fn read_remote(mut r: Report, url: str, opts: Options) needs { std.sys.Process, std.sys.Fs, std.sys.Env } fails { RemoteError } {
+priv fn read_remote(mut r: Report, url: str, opts: Options) needs { std.sys.Fs, std.sys.Env,
+        std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Dns, std.sys.Random, std.sys.TlsRoots, tls.Tls } fails { RemoteError } {
     r.path = public_url(url)?
     if hf_repo(r.path) {
         fail RemoteError { id: "http.hf_repo", message: "Use 'model' for a Hugging Face repository, or give a /blob/ or /resolve/ file URL" }
@@ -439,7 +317,8 @@ priv fn read_remote(mut r: Report, url: str, opts: Options) needs { std.sys.Proc
     }
 }
 
-priv fn remote_report(url: str, opts: Options) -> Report needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
+priv fn remote_report(url: str, opts: Options) -> Report needs { std.sys.Fs, std.sys.Env,
+        std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Dns, std.sys.Random, std.sys.TlsRoots, tls.Tls } {
     let r = Report { path: "<remote>" }
     read_remote(mut r, url, opts) catch {
         RemoteError { id, message } => r.error(id, message)

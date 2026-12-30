@@ -56,7 +56,7 @@ class AuthTests(unittest.TestCase):
         self.assertEqual(report["range_requests"], 0)
         self.assertNotIn(b"SECRET", run.stdout + run.stderr)
 
-    @unittest.skipUnless(shutil.which("openssl") and Path("/usr/bin/curl").exists(), "needs openssl and curl")
+    @unittest.skipUnless(shutil.which("openssl"), "needs openssl")
     def test_https_delivery_redirect_and_cleanup(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -64,7 +64,7 @@ class AuthTests(unittest.TestCase):
             config = root / "openssl.cnf"
             config.write_text("[req]\ndistinguished_name=dn\nx509_extensions=ext\n[dn]\n"
                               "[ext]\nsubjectAltName=IP:127.0.0.1,DNS:localhost\n"
-                              "basicConstraints=critical,CA:TRUE\n")
+                              "basicConstraints=critical,CA:FALSE\n")
             subprocess.run(["openssl", "req", "-new", "-x509", "-nodes", "-newkey", "rsa:2048",
                             "-config", config, "-days", "1", "-subj", "/CN=localhost",
                             "-keyout", key, "-out", cert], check=True, capture_output=True)
@@ -84,21 +84,24 @@ class AuthTests(unittest.TestCase):
                 auth = "Bearer " + token
                 prefix = model("a" * 70000, count=1 << 31)
                 with endpoint(tls=ctx, observe=observe, prefix=prefix) as srv:
+                    with patch.dict(os.environ, CURL_CA_BUNDLE=str(key)):
+                        cli("range", *args, srv.url + "/direct", expected=2)
+                        self.assertFalse(seen)
                     run = cli("range", "--json", *args, srv.url + "/direct")
-                    self.assertEqual(seen, [(auth, [0o600])] * 2)
+                    self.assertEqual(seen, [(auth, [])] * 2)
                     self.assertFalse(list(scratch.iterdir()))
                     self.assertNotIn(token.encode(), run.stdout + run.stderr)
                     seen.clear()
                     run = cli("diff", "--range", "--json", *args, srv.url + "/a", srv.url + "/b")
                     self.assertTrue(json.loads(run.stdout)["comparable"])
                     self.assertNotIn(token.encode(), run.stdout + run.stderr)
-                    self.assertEqual(seen, [(auth, [0o600])] * 4)
+                    self.assertEqual(seen, [(auth, [])] * 4)
                     self.assertFalse(list(scratch.iterdir()))
                     seen.clear()
                     with endpoint(tls=ctx, observe=observe,
                                   redirect_to=srv.url.replace("127.0.0.1", "localhost") + "/cdn") as src:
                         cli("range", *args, src.url + "/entry")
-                        self.assertEqual(seen, [(auth, [0o600]), (None, [0o600]), (None, [0o600])])
+                        self.assertEqual(seen, [(auth, []), (None, []), (None, [])])
                         self.assertFalse(list(scratch.iterdir()))
                 with endpoint(tls=ctx, mode="403", observe=observe) as srv:
                     for fmt in ("text", "json", "ndjson", "sarif"):

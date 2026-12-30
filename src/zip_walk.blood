@@ -92,7 +92,8 @@ priv fn zip_needs_bytes(mut r: Report, mut walk: ZipWalk, prefix: [u8]) -> bool 
 }
 
 priv fn remote_zip(mut r: Report, mut src: Remote, prefix: [u8], kind: Asset)
-    needs { std.sys.Process, std.sys.Fs, std.sys.Env } fails { RemoteError } {
+    needs { std.sys.Fs, std.sys.Env,
+        std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Dns, std.sys.Random, std.sys.TlsRoots, tls.Tls } fails { RemoteError } {
     let walk = begin_zip_walk(mut r, kind)
     let buf = std.bytes.Bytes.new()
     while zip_needs_bytes(mut r, mut walk, prefix) {

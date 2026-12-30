@@ -67,7 +67,7 @@ def mock_registry(pages):
         conf = Path(tmp, "test.cnf")
         conf.write_text("[req]\ndistinguished_name=dn\nx509_extensions=ext\n[dn]\n"
                         "[ext]\nsubjectAltName=DNS:huggingface.co,DNS:registry.ollama.ai\n"
-                        "basicConstraints=critical,CA:TRUE\n")
+                        "basicConstraints=critical,CA:FALSE\n")
         subprocess.run(["openssl", "req", "-new", "-x509", "-nodes", "-newkey", "rsa:2048",
                         "-config", conf, "-days", "1", "-subj", "/CN=offline fixture",
                         "-keyout", key, "-out", cert], check=True, capture_output=True)

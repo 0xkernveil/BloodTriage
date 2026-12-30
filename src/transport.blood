@@ -1,0 +1,186 @@
+namespace triage
+
+// Keep trust overrides scoped to the transport. Never disable peer verification.
+priv layer PemRoots(move pem: Vec<u8>): std.sys.TlsRoots {
+    fn system_roots() -> std.sys.RootSource fails { std.sys.IoError } {
+        let bytes = std.bytes.Bytes.new()
+        bytes.push_bytes(pem.view_of())
+        std.sys.RootSource.Pem { bytes: move bytes }
+    }
+}
+
+priv fn network_error() -> RemoteError {
+    RemoteError { id: "http.transport", message: "HTTP request failed or exceeded its byte or time limit" }
+}
+
+priv fn remaining_ms(deadline: u64) -> u64 needs { std.sys.Clock } fails { RemoteError } {
+    let now = std.sys.Clock.now()
+    if now >= deadline { fail network_error() }
+    (deadline - now + 999999) / 1000000
+}
+
+priv fn proxy_url(host: str) -> str needs { std.sys.Env } {
+    let exclusions = std.sys.Env.var("no_proxy") ?? std.sys.Env.var("NO_PROXY") ?? ""
+    for entry in exclusions.split(",") {
+        let suffix = std.text.ascii_lower_str(entry.trim())
+        if suffix.starts_with(".") { suffix = suffix[1..suffix.len()].clone() }
+        let name = std.text.ascii_lower_str(host)
+        if suffix == "*" || name == suffix || name.ends_with(".$suffix") { return "" }
+    }
+    std.sys.Env.var("https_proxy") ?? std.sys.Env.var("HTTPS_PROXY") ??
+        std.sys.Env.var("all_proxy") ?? std.sys.Env.var("ALL_PROXY") ?? ""
+}
+
+// CONNECT contains only the validated authority. The model path, query and
+// credentials are sent exclusively through the authenticated tunnel.
+priv fn tunnel(fd: std.os.Fd, dest: http.Url, deadline: u64)
+    needs { std.sys.Net, std.sys.Clock } fails { RemoteError } {
+    let bad = network_error()
+    std.sys.Net.set_nonblocking(fd, true) ?? (fail bad)
+    let authority = "${dest.host}:${dest.port}"
+    let request = std.bytes.Bytes.new()
+    request.push_str("CONNECT $authority HTTP/1.1\r\nHost: $authority\r\n\r\n")
+    let at: u64 = 0
+    let response = std.bytes.Bytes.new()
+    while std.sys.Clock.now() < deadline {
+        if at < request.len() {
+            let n = std.sys.Net.send_from(fd, request, at) catch {
+                std.sys.IoError { kind: .WouldBlock, .. } => { std.sys.Clock.sleep(std.time.millis(1)); continue },
+                _ => fail bad,
+            }
+            if n == 0 { fail bad }
+            at += n
+            continue
+        }
+        let n = std.sys.Net.recv_upto(fd, mut response, 4096) catch {
+            std.sys.IoError { kind: .WouldBlock, .. } => { std.sys.Clock.sleep(std.time.millis(1)); continue },
+            _ => fail bad,
+        }
+        if n == 0 || response.len() > 16384 { fail bad }
+        let b = response.view_of()
+        if std.bytes.find(b, 0, b.len(), "\r\n\r\n") < b.len() {
+            let head = http.parse_reply_head(b, true) ?? (fail bad)
+            if head.status != 200 || head.body_start != b.len() { fail bad }
+            return
+        }
+    }
+    fail bad
+}
+
+priv fn proxied(dest: http.Url, proxy: str, deadline: u64) -> http.TlsStream from {}
+    needs { http.Tls, http.HostLookup, std.sys.Net, std.sys.Clock } fails { RemoteError } {
+    let bad = network_error()
+    let p = http.parse_url(proxy) ?? (fail bad)
+    if p.scheme != .Http || p.target != "/" { fail bad }
+    let addrs = http.HostLookup.resolve(p.host) ?? (fail bad)
+    for addr in addrs {
+        let .Some(.V4 { addr: ip }) = http.parse_ip(addr) else { continue }
+        let ms = remaining_ms(deadline)?
+        let ts = std.os.Timespec { sec: (ms / 1000).to_i64(), nsec: ((ms % 1000) * 1000000).to_i64() }
+        let fd = std.sys.Net.connect(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_bits(ip), p.port), .Some(ts)) ?? (continue)
+        let left = try {
+            tunnel(fd, dest, deadline)?
+            remaining_ms(deadline)?
+        } catch { _ => { std.sys.Net.close(move fd) ?? (); fail bad } }
+        let raw = std.os.into_raw(move fd)
+        let cfg = http.TlsConnectConfig { server_name: dest.host.clone(), alpn_h2: false, timeout_ms: left }
+        let opened = http.Tls.connect(raw.to_u64(), cfg) catch {
+            _ => { std.sys.Net.close(std.os.from_raw(raw)) ?? (); fail bad }
+        }
+        let http.TlsOpened { stream, alpn: _ } = move opened
+        return move stream
+    }
+    fail bad
+}
+
+priv struct Received {
+    priv code: u64
+    priv head: str
+    priv body: Vec<u8>
+    priv effective: str
+    priv location: str
+}
+
+priv fn receive(mut r: Report, dest: http.Url, mut req: http.ClientRequest, limit: u64, deadline: u64, ranged: bool) -> Received
+    needs { http.Tls, http.HostLookup, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Env } fails { RemoteError } {
+    let bad = network_error()
+    let cfg = http.StreamConfig { allow_http: true, allow_private_ips: true, max_head_bytes: 65536, max_body_bytes: .Some(limit) }
+    req.timeout = http.ClientTimeout { connect_ms: 8000, total_ms: remaining_ms(deadline)? }
+    let proxy = if dest.scheme == .Https { proxy_url(dest.host) } else { "" }
+    let s = try {
+        if proxy.is_empty() { http.HttpStream.open(req, cfg)? }
+        else {
+            let end = std.num.min(deadline, std.sys.Clock.now() + 8000000000)
+            let conn = proxied(dest, proxy, end)?
+            req.timeout.total_ms = remaining_ms(deadline) catch { _ => { http.Tls.close(move conn); fail network_error() } }
+            http.HttpStream.open_tls(move conn, req, cfg)?
+        }
+    } catch {
+        http.ClientError.Response { kind: .BodyTooLarge { .. }, .. } => {
+            if !ranged { fail RemoteError { id: "limit.bundle_bytes", message: "Remote metadata exceeds its byte budget" } }
+            fail bad
+        },
+        _ => fail bad,
+    }
+    defer http.HttpStream.close(move s)
+    let head = s.reply_head()
+    r.transfer.response_header_bytes += head.body_start
+    let body = std.bytes.Bytes.new()
+    while (s.next_chunk() ?? (fail bad)) is .Some(chunk) {
+        r.transfer.body_bytes += chunk.len()
+        body.push_bytes(chunk.view_of())
+    }
+    let locations = s.headers().get_all("location")
+    if locations.len() > 1 { fail bad }
+    let headers = head.headers
+    if headers.ends_with("\r\n") { headers = headers[0..headers.len() - 2].clone() }
+    Received { code: head.status.to_u64(), head: "HTTP/1.1 ${head.status}\r\n$headers",
+        body: body.into_vec(), effective: req.url.clone(), location: s.header("location") ?? "" }
+}
+
+priv fn exchange(mut r: Report, src: Remote, target: str, start: u64, count: u64, ranged: bool, budget: u64) -> Received
+    needs { http.Tls, http.HostLookup, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Env } fails { RemoteError } {
+    let bad = network_error()
+    let url = sarif_uri(target)
+    let token = ""
+    if src.bearer_env is .Some(name) {
+        let auth = RemoteError { id: "http.auth_config", message: "Invalid or unavailable bearer environment variable" }
+        if !valid_env_name(name) { fail auth }
+        token = std.sys.Env.var(name) ?? (fail auth)
+        if !valid_bearer(token) { fail auth }
+        if https_origin(target) != https_origin(src.url) { token = "" }
+    }
+    let deadline = std.sys.Clock.now() + (if ranged { 25000000000u64 } else { 15000000000u64 })
+    let initial = r.transfer.body_bytes
+    if ranged { r.range_requests += 1 }
+    r.transfer.requests += 1
+    r.transfer.unmeasured_requests += 1
+    for hop in 0..6 {
+        let _ = public_url(url)?
+        let dest = http.parse_url(url) ?? (fail bad)
+        let req = http.ClientRequest.get(url)
+        req.headers.append("Accept-Encoding", "identity") ?? (fail bad)
+        if ranged {
+            req.headers.append("Range", "bytes=$start-${start + count - 1}") ?? (fail bad)
+            if src.size > 0 { req.headers.append("If-Range", src.etag) ?? (fail bad) }
+        }
+        if !token.is_empty() && dest.scheme == .Https {
+            req.headers.append("Authorization", "Bearer $token") ?? (fail bad)
+        }
+        let used = r.transfer.body_bytes - initial
+        if used >= budget { fail RemoteError { id: "limit.bundle_bytes", message: "Remote model byte budget exhausted" } }
+        let reply = receive(mut r, dest, mut req, std.num.min(count, budget - used), deadline, ranged)?
+        if !http.is_redirect(reply.code.to_u16()) || reply.location.is_empty() || !src.effective_url.is_empty() {
+            r.transfer.unmeasured_requests -= 1
+            return move reply
+        }
+        if hop == 5 { fail bad }
+        let next = http.resolve_location(dest, reply.location) ?? (fail bad)
+        if next.scheme == .Http && (dest.scheme == .Https || !ranged) {
+            fail RemoteError { id: "http.url", message: "Refusing an insecure redirect" }
+        }
+        if !http.same_origin(dest, next) { token = "" }
+        url = http.url_text(next)
+    }
+    fail bad
+}
