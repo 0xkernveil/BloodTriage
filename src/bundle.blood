@@ -237,7 +237,7 @@ priv fn inspect_bundle(mut out: Output, mut r: Report, mut inv: Inventory, opts:
     order_candidates(mut inv.items)
     if remote && r.format == "Hugging Face" { select_gguf(mut inv, opts.model_files) }
     reserve_weight(mut inv.items, opts.model_files)
-    if opts.compare_inventory { out.listing = std.mem.replace(mut inv.listing, []) }
+    if opts.compare_inventory || opts.lock_inventory { out.listing = std.mem.replace(mut inv.listing, []) }
     let stats = Bundle {
         revision: inv.revision.clone(), listed: inv.listed, candidates: inv.items.len(),
         outside_selection: inv.listed - inv.items.len(),
@@ -341,6 +341,6 @@ priv fn scan_model(mut out: Output, path: str, opts: Options, literal: bool)
     if remote && kind == .Unknown { kind = .Weights }
     let file = Candidate { kind: kind, name: name.clone(), url: move target }
     let leaf = std.path.file_name(name) ?? name.clone()
-    if opts.compare_inventory { out.listing.push(ListingEntry { name: leaf.clone() }) }
+    if opts.compare_inventory || opts.lock_inventory { out.listing.push(ListingEntry { name: leaf.clone() }) }
     emit(mut out, asset_report(file, std.Set.new(), opts, remote), opts, leaf)?
 }

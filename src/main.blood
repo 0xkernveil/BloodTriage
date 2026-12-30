@@ -4,6 +4,8 @@ priv const HELP: str = r#"blood-triage — static inspection of model packages a
 
   blood-triage [scan] [OPTIONS] FILE|DIR ...
   blood-triage model [OPTIONS] URL|FILE|DIR ...
+  blood-triage lock init [--json] LOCKFILE INPUT ...
+  blood-triage lock update [--json] LOCKFILE
   blood-triage verify-lock [--offline] [--json | --sarif | --bom] [--fail-on warning|error] LOCKFILE
   blood-triage diff-model [OPTIONS] OLD NEW
   blood-triage diff-model [OPTIONS] --base REV --head REV HUB_URL
@@ -65,6 +67,14 @@ priv fn options(args: Vec<str>) -> Options fails { Usage } {
         o.action = args[0].clone()
         i = 1
     }
+    if args.len() >= 1 && args[0] == "lock" {
+        if args.len() < 2 || (args[1] != "init" && args[1] != "update") {
+            fail Usage { message: "Expected lock init or lock update" }
+        }
+        o.action = "lock-${args[1]}"
+        i = 2
+    }
+    let writing = o.action.starts_with("lock-")
     if o.action == "diff-model" { o.fail_level = 1 }
     let formats: u64 = 0
     let base = ""
@@ -116,14 +126,14 @@ priv fn options(args: Vec<str>) -> Options fails { Usage } {
             "--max-file-mib" => o.file_limit = mib_limit(argument(args, mut i)?, 1024)?,
             "--max-model-kib" => {
                 let n = std.num.parse_u64(argument(args, mut i)?) ?? 0
-                if (o.action != "model" && o.action != "diff-model" && o.action != "verify-lock") || n < 64 || n > BUNDLE_LIMIT / 1024 {
+                if (o.action != "model" && o.action != "diff-model" && o.action != "verify-lock" && !writing) || n < 64 || n > BUNDLE_LIMIT / 1024 {
                     fail Usage { message: "--max-model-kib requires model, diff-model or verify-lock and a value from 64 to 98304" }
                 }
                 o.model_budget = n * 1024
             },
             "--max-model-files" => {
                 let n = std.num.parse_u64(argument(args, mut i)?) ?? 0
-                if (o.action != "model" && o.action != "diff-model" && o.action != "verify-lock") || n < 1 || n > 128 {
+                if (o.action != "model" && o.action != "diff-model" && o.action != "verify-lock" && !writing) || n < 1 || n > 128 {
                     fail Usage { message: "--max-model-files requires model, diff-model or verify-lock and a value from 1 to 128" }
                 }
                 o.model_files = n
@@ -144,6 +154,15 @@ priv fn options(args: Vec<str>) -> Options fails { Usage } {
     }
     if o.action == "help" || o.action == "version" { return o }
     if o.paths.is_empty() { fail Usage { message: "Expected one or more files or directories" } }
+    if writing {
+        if formats > 1 || (o.output != "json" && o.output != "text") || o.bom || o.offline || o.full || o.merkle ||
+            o.codesign || o.x86 || o.remote_diff || o.bearer_env.is_some() || o.bearer_hf_only || url_like(o.paths[0]) ||
+            (o.action == "lock-update" && o.paths.len() != 1) ||
+            (o.action == "lock-init" && (o.paths.len() < 2 || o.paths.len() > 65)) {
+            fail Usage { message: "Expected lock init LOCKFILE INPUT ... or lock update LOCKFILE" }
+        }
+        return o
+    }
     if o.action == "verify-lock" {
         if formats > 1 || o.paths.len() != 1 || url_like(o.paths[0]) || o.fail_level == 1 || o.output == "ndjson" ||
             (o.bom && o.output != "text") || o.full || o.merkle || o.x86 || o.codesign || o.remote_diff ||
@@ -211,6 +230,7 @@ priv fn run(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Pro
     let opts = options(args)?
     if opts.action == "help" { std.sys.Stdio.write_out(HELP)?; return 0 }
     if opts.action == "version" { std.sys.Stdio.write_out("blood-triage $VERSION\n")?; return 0 }
+    if opts.action.starts_with("lock-") { return generate_lock(opts)? }
     if opts.action == "verify-lock" { return run_lock(opts)? }
     if opts.bom { return run_bom(opts)? }
     if opts.action == "diff" { return run_diff(opts)? }

@@ -1,0 +1,152 @@
+namespace triage
+
+@derive(std.Json)
+priv struct LockedFile {
+    priv name: str
+    priv size: u64
+    priv scope: str
+    priv sha256: Option<str>
+    priv evidence: Option<str>
+}
+
+@derive(std.Json)
+priv struct LockInventory {
+    priv coverage: str = "full"
+    priv listed: u64 = 0
+    priv files: Vec<LockedFile> = []
+    priv outside: Vec<str> = []
+}
+
+priv fn inventory_record(files: Vec<ModelFile>, listing: Vec<ListingEntry>) -> LockInventory {
+    let record = LockInventory {}
+    let selected: std.Set<str> = std.Set.new()
+    for f in files {
+        let _ = selected.insert(f.name.clone())
+        let evidence: Option<str> = .None
+        if f.sha256.is_none() {
+            record.coverage = "partial"
+            // This hash identifies inspected metadata, never the missing payload.
+            let parts: Vec<str> = [std.json.encode(f.fingerprints), std.json.encode(f.header_sha256),
+                std.json.encode(f.tensor_table_sha256), std.json.encode(f.trailer_sha256),
+                std.json.encode(f.declared_sha256)]
+            evidence = .Some(digest(std.json.encode(parts)))
+        }
+        record.files.push(LockedFile { name: f.name.clone(), size: f.size, scope: f.scope.clone(),
+            sha256: f.sha256.clone(), evidence: move evidence })
+    }
+    for item in listing {
+        if !selected.contains_str(item.name) { record.outside.push(item.name.clone()) }
+    }
+    record.files.sort_by { a, b => std.text.cmp(a.name, b.name) }
+    record.outside.sort()
+    record.listed = record.files.len() + record.outside.len()
+    if !record.outside.is_empty() { record.coverage = "partial" }
+    move record
+}
+
+@derive(std.Json)
+priv struct RevisionChange {
+    priv name: str
+    priv before: str
+    priv after: str
+    priv coverage: str
+    priv inventory_changed: bool
+    priv policy_exit: u8
+}
+
+priv fn lock_document(lock: ModelLock, rows: Vec<str>) -> str {
+    let doc = "{\"schema\":\"blood-triage/lock/v1\",\"policy\":{\"allow_custom_code\":${lock.custom},\"allow_pickle\":${lock.pickle},\"require_pinned_revision\":${lock.pinned}},\"models\":["
+    for i in 0..rows.len() {
+        if i > 0 { doc.push(",") }
+        doc.push("\n  ")
+        doc.push(rows[i])
+    }
+    doc.push("\n]}\n")
+    move doc
+}
+
+priv fn new_lock(opts: Options) -> ModelLock fails { Usage } {
+    let inputs: Vec<str> = []
+    for i in 1..opts.paths.len() {
+        let input = model_link(opts.paths[i])
+        if input.starts_with("./") { input = input[2..input.len()].clone() }
+        if input.ends_with("/") { input = input[0..input.len() - 1].clone() }
+        if inputs.contains(input) || input.len() > 4096 { fail Usage { message: "Duplicate or oversized model target" } }
+        inputs.push(move input)
+    }
+    inputs.sort()
+    let rows: Vec<str> = []
+    for input in inputs {
+        let key = if url_like(input) { "source" } else { "path" }
+        rows.push("{\"$key\":${std.json.encode(input)}}")
+    }
+    let raw = lock_document(ModelLock {}, rows)
+    parse_lock(raw, false) ?? (fail Usage { message: "Use relative paths below the lockfile or unversioned Hub or Ollama pages" })
+}
+
+priv fn generate_lock(opts: Options) -> u8
+    needs { std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Env,
+        std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Dns, std.sys.Random, std.sys.TlsRoots, tls.Tls }
+    fails { std.sys.IoError, Usage } {
+    let path = opts.paths[0]
+    let update = opts.action == "lock-update"
+    let lock = if update {
+        read_lock(path, false) ?? (fail Usage { message: "Cannot update an invalid or inaccessible lockfile" })
+    } else { new_lock(opts)? }
+    // Resolve the moving source only during authoring. Verification always
+    // uses the pinned catalog and checks its revision before fetching assets.
+    let policy = ModelLock { custom: lock.custom, pickle: lock.pickle, pinned: false }
+    let changes: Vec<RevisionChange> = []
+    let rows: Vec<str> = []
+    let length: u64 = 0
+    for e in mut lock.entries {
+        let i = e.target.find("/tree/") ?? e.target.len()
+        if e.remote && i < e.target.len() { e.target = e.target[0..i].clone() }
+    }
+    lock.entries.sort_by { a, b => if a.target == b.target { std.text.cmp(a.name, b.name) } else { std.text.cmp(a.target, b.target) } }
+    for e in lock.entries {
+        let probe = LockEntry { name: e.name.clone(), target: e.target.clone(), remote: e.remote, expected: "" }
+        let result = verify_entry(probe, policy, opts)?
+        let incomplete = Usage { message: "Cannot pin ${e.name}: incomplete inspection. No lockfile written" }
+        if result.exit_code == 2 || result.observed.is_empty() { fail incomplete }
+        let record = result.inventory ?? (fail incomplete)
+        let fields = if e.remote { "\"source\":${std.json.encode(e.target)},\"revision\"" }
+            else { "\"path\":${std.json.encode(e.target)},\"sha256\"" }
+        let row = "{\"name\":${std.json.encode(e.name)},$fields:${std.json.encode(result.observed)},\"inventory\":${std.json.encode(record)}}"
+        length += row.len()
+        if length > MIB { fail Usage { message: "Generated lockfile exceeds 1 MiB" } }
+        rows.push(move row)
+        changes.push(RevisionChange { name: e.name.clone(), before: e.expected.clone(), after: result.observed.clone(),
+            coverage: record.coverage.clone(), inventory_changed: std.json.encode(e.inventory) != std.json.encode(record),
+            policy_exit: result.exit_code })
+    }
+    let doc = lock_document(lock, rows)
+    let valid: Option<ModelLock> = try parse_lock(doc, false)
+    if doc.len() > MIB || valid.is_none() { fail Usage { message: "Generated lockfile failed validation" } }
+    if update {
+        std.sys.Fs.write_atomic(path, doc)?
+    } else {
+        let fd = std.sys.Fs.open(path, .CreateNew) ?? (fail Usage { message: "Cannot create lockfile. Use update for an existing lock" })
+        defer std.sys.Fs.close_quiet(move fd)
+        std.sys.Fs.write_all(fd, doc)?
+    }
+    if opts.output == "json" {
+        std.sys.Stdio.write_out("{\"schema\":\"blood-triage/lock-changes/v1\",\"changes\":${std.json.encode(changes)}}\n")?
+    } else {
+        for c in changes {
+            std.sys.Stdio.write_out("${c.name}  ${c.before} -> ${c.after}  coverage=${c.coverage}  inventory_changed=${c.inventory_changed}  policy_exit=${c.policy_exit}\n")?
+        }
+    }
+    0
+}
+
+test "lock init canonicalizes targets before assigning stable names" {
+    let lock = new_lock(options(["lock", "init", "models.lock.json", "z.gguf", "./a.gguf"])?)?
+    assert lock.entries[0].target == "a.gguf" && lock.entries[0].name == "model-1"
+    assert (try new_lock(options(["lock", "init", "lock.json", "x", "./x"])?)).is_err()
+}
+
+test "outside inventory prevents full coverage" {
+    let inventory = inventory_record([], [ListingEntry { name: "unselected" }])
+    assert inventory.coverage == "partial" && inventory.listed == 1
+}

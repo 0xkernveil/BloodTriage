@@ -5,6 +5,7 @@ priv struct LockEntry {
     priv target: str
     priv expected: str
     priv remote: bool
+    priv inventory: Option<LockInventory> = .None
 }
 
 priv struct ModelLock {
@@ -53,7 +54,7 @@ priv fn parse_lock(raw: [u8], offline: bool) -> ModelLock fails { std.json.Bad, 
         let pin = ""
         if remote {
             if offline { fail ModelDataError { message: "Remote entries disabled in offline mode" } }
-            lock_fields(e, ["name", "source", "revision"])?
+            lock_fields(e, ["name", "source", "revision", "inventory"])?
             target = model_link(lock_string(e, "source")?)
             let bad = ModelDataError { message: "Expected an unversioned Hub repository or Ollama model page" }
             let repo = repository(target) catch { RemoteError { .. } => fail bad }
@@ -74,7 +75,7 @@ priv fn parse_lock(raw: [u8], offline: bool) -> ModelLock fails { std.json.Bad, 
                 }
             }
         } else {
-            lock_fields(e, ["name", "path", "sha256"])?
+            lock_fields(e, ["name", "path", "sha256", "inventory"])?
             target = lock_string(e, "path")?
             if target.starts_with("./") { target = target[2..target.len()].clone() }
             if !safe_relative(target) { fail ModelDataError { message: "Expected a path below the lockfile directory" } }
@@ -82,7 +83,14 @@ priv fn parse_lock(raw: [u8], offline: bool) -> ModelLock fails { std.json.Bad, 
             if !pin.is_empty() && !hex_string(pin, 64) { fail ModelDataError { message: "Invalid local SHA-256" } }
         }
         if name.is_empty() { name = "model-${lock.entries.len() + 1}" }
-        lock.entries.push(LockEntry { name: move name, target: move target, expected: move pin, remote: remote })
+        let record: Option<LockInventory> = .None
+        if e.get_field("inventory")? is .Some(data) {
+            lock_fields(data, ["coverage", "listed", "files", "outside"])?
+            let items = data.field("files")?
+            while items.next_elem()? is .Some(item) { lock_fields(item, ["name", "size", "scope", "sha256", "evidence"])? }
+            record = .Some(data.decode<LockInventory>()?)
+        }
+        lock.entries.push(LockEntry { inventory: move record, name: move name, target: move target, expected: move pin, remote: remote })
     }
     if lock.entries.is_empty() { fail ModelDataError { message: "Expected at least one model" } }
     move lock
@@ -169,6 +177,7 @@ priv struct LockResult {
     priv exit_code: u8
     priv findings: Vec<Finding>
     priv bom: Option<SecurityBom> = .None
+    priv inventory: Option<LockInventory> = .None
 }
 
 priv fn verify_entry(e: LockEntry, lock: ModelLock, opts: Options) -> LockResult
@@ -178,6 +187,7 @@ priv fn verify_entry(e: LockEntry, lock: ModelLock, opts: Options) -> LockResult
     let cfg = opts.clone()
     cfg.action = "model"
     cfg.output = "snapshot"
+    cfg.lock_inventory = e.inventory.is_some() || opts.action.starts_with("lock-")
     let out = Output {}
     let observed = ""
     if lock.pinned && e.expected.is_empty() {
@@ -200,6 +210,12 @@ priv fn verify_entry(e: LockEntry, lock: ModelLock, opts: Options) -> LockResult
         } else { gate.error("lock.path", "Missing or unsafe local model path") }
     }
     let snap = std.mem.replace(mut out.snapshot, Snapshot {})
+    if e.inventory is .Some(expected) && !observed.is_empty() && observed == e.expected && out.code != 2 {
+        let actual = inventory_record(snap.files, out.listing)
+        if std.json.encode(expected) != std.json.encode(actual) {
+            gate.invalid("lock.inventory_drift", "File inventory or inspected evidence differs from the lock")
+        }
+    }
     for file in snap.files { lock_policy(mut gate, lock, file) }
     for f in snap.findings { gate.note(f.id, f.level, f.message) }
     for file in snap.files {
@@ -213,6 +229,7 @@ priv fn verify_entry(e: LockEntry, lock: ModelLock, opts: Options) -> LockResult
         exit_code: std.num.max(out.code, gate.exit_code(opts.fail_level)),
         findings: std.mem.replace(mut gate.findings, [])
     }
+    if opts.action.starts_with("lock-") { result.inventory = .Some(inventory_record(snap.files, out.listing)) }
     if out.summary.reports > 0 {
         let bom = build_bom(move snap, cfg, e.remote)
         if e.remote && bom.files.is_empty() { bom.coverage.complete_for_selection = false }

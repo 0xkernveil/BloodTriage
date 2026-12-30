@@ -24,6 +24,7 @@ priv struct Options {
     priv file_limit: u64 = 268435456
     priv model_files: u64 = 16
     priv model_budget: u64 = BUNDLE_LIMIT
+    priv lock_inventory: bool = false
     priv compare_inventory: bool = false
     priv range_limit: u64 = std.u64.MAX
 }
