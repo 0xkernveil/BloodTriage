@@ -121,6 +121,19 @@ priv fn small_model_zip(mut r: Report, raw: [u8], kind: Asset) {
             r.invalid("model.archive_path", "Selected ZIP member is a symlink")
             continue
         }
+        // Stored arrays need no inflation. Verify the complete buffered record
+        // but charge only the same metadata window as a sparse inspection.
+        if z.kind == .Npz && entry.method == .Stored && entry.uncompressed_size > NPY_LIMIT {
+            let bytes = entry.raw_compressed.view_of()
+            if bytes.len() != entry.uncompressed_size || std.hash.crc32(bytes) != entry.crc32 {
+                r.invalid("zip.invalid", "Stored array length or checksum mismatch")
+                continue
+            }
+            if member_budget(mut r, mut z, NPY_LIMIT) {
+                consume_member(mut r, mut z, part, bytes[0..NPY_LIMIT], bytes.len())
+            }
+            continue
+        }
         if !member_budget(mut r, mut z, entry.uncompressed_size) { continue }
         let data = match (try archive.bytes_at(i, policy)) {
             .Ok(d) => move d, .Err(e) => { zip_failure(mut r, e); continue },

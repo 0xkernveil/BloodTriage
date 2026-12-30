@@ -94,7 +94,8 @@ priv fn safe_tensor(value: std.json.Cursor, mut m: Model) -> Interval fails { Sa
     let bad = SafeError { reason: "Expected unique dtype, shape and data_offsets fields" }
     while c.next_field()? is .Some(f) {
         if f.key_eq("dtype") && dtype.is_none() {
-            if f.value.as_str_raw()?.len() > 48 { fail bad }
+            // A supported ASCII dtype can use six JSON bytes per character.
+            if f.value.as_str_raw()?.len() > 6 * "F8_E4M3FNUZ".len() { fail bad }
             dtype = .Some(f.value.as_str()?)
         } else if f.key_eq("shape") && shape.is_none() {
             shape = .Some(safe_elements(f.value)?)

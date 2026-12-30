@@ -81,3 +81,11 @@ test "Safetensors links alone are informational and path suffixes are benign" {
     assert r.status == "ok" && r.findings.len() == 1
     assert r.findings[0].id == "safetensors.metadata_url" && r.findings[0].level == "info"
 }
+
+test "Safetensors accepts fully escaped FP8 dtype names" {
+    let raw = r#"{"x":{"dtype":"\u0046\u0038\u005f\u0045\u0034\u004d\u0033\u0046\u004e\u0055\u005a","shape":[1],"data_offsets":[0,1]}}"#
+    let r = safe_fixture(raw, "x")
+    assert r.status == "ok"
+    let .Some(m) = r.model else { assert false; return }
+    assert m.tensor_types[0].name == "F8_E4M3FNUZ"
+}

@@ -5,6 +5,7 @@ from pathlib import Path
 import shutil
 import tempfile
 import unittest
+import zipfile
 
 from mock_registry import mock_registry
 from native import elf, mach, pe, universal
@@ -54,6 +55,22 @@ class LockTests(unittest.TestCase):
         self.write(self.entry)
         self.assertEqual(self.check_lock(mode="--bom")[0]["bom"]["files"][0]["sha256"], sha(self.data))
         self.assertEqual(json.loads(cli("verify-lock", "--json", self.path.name, cwd=self.root).stdout)["exit_code"], 0)
+
+    def test_full_hash_of_large_stored_npz_matches_sparse_inspection(self):
+        payload = bytes(3 * 2**20)
+        raw = archive([("numbers.npy", npy("|u1", (len(payload),), payload))], zipfile.ZIP_STORED)
+        path = self.root / "numbers.npz"
+        path.write_bytes(raw)
+        self.assertEqual(json.loads(cli("model", "--bom", path).stdout)["status"], "ok")
+        self.write({"path": path.name, "sha256": sha(raw)})
+        row = self.check_lock(mode="--bom")[0]
+        self.assertEqual(row["observed"], sha(raw))
+        self.assertEqual(row["coverage"]["full_file_hashes"], 1)
+        broken = bytearray(raw)
+        broken[len(raw) // 2] ^= 1
+        path.write_bytes(broken)
+        self.assertIn("zip.invalid", ids(json.loads(cli("model", "--full", "--json", path,
+                                                       expected=1).stdout)["reports"][0]))
 
     def test_directory_identity_and_custom_code(self):
         folder = self.root / "model"
