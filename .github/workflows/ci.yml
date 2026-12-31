@@ -2,8 +2,16 @@ name: BloodTriage CI
 
 on:
   pull_request:
+    paths-ignore:
+      - "README.md"
+      - "CHANGELOG.md"
+      - "docs/**"
   push:
     branches: [main]
+    paths-ignore:
+      - "README.md"
+      - "CHANGELOG.md"
+      - "docs/**"
   workflow_dispatch:
 
 permissions:
